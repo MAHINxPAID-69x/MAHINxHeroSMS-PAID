@@ -1,121 +1,242 @@
 from aiogram.types import (
+    CopyTextButton,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     ReplyKeyboardMarkup,
-    CopyTextButton
 )
-from aiogram.utils.keyboard import InlineKeyboardBuilder, ReplyKeyboardBuilder
+
+
+def _mk_reply_btn(
+    text: str,
+    icon_custom_emoji_id: str | None = None,
+    style: str | None = None,
+) -> KeyboardButton:
+    kwargs: dict = {"text": text}
+    if icon_custom_emoji_id:
+        kwargs["icon_custom_emoji_id"] = icon_custom_emoji_id
+    if style:
+        kwargs["style"] = style
+    try:
+        return KeyboardButton(**kwargs)
+    except TypeError:
+        kwargs.pop("icon_custom_emoji_id", None)
+        try:
+            return KeyboardButton(**kwargs)
+        except TypeError:
+            return KeyboardButton(text=text)
+
+
+def _mk_inline_btn(
+    text: str,
+    callback_data: str | None = None,
+    copy_text: CopyTextButton | None = None,
+    icon_custom_emoji_id: str | None = None,
+    style: str | None = None,
+) -> InlineKeyboardButton:
+    kwargs: dict = {"text": text}
+    if callback_data is not None:
+        kwargs["callback_data"] = callback_data
+    if copy_text is not None:
+        kwargs["copy_text"] = copy_text
+    if icon_custom_emoji_id:
+        kwargs["icon_custom_emoji_id"] = icon_custom_emoji_id
+    if style:
+        kwargs["style"] = style
+    try:
+        return InlineKeyboardButton(**kwargs)
+    except TypeError:
+        kwargs.pop("icon_custom_emoji_id", None)
+        try:
+            return InlineKeyboardButton(**kwargs)
+        except TypeError:
+            fallback: dict = {"text": text}
+            if callback_data is not None:
+                fallback["callback_data"] = callback_data
+            if copy_text is not None:
+                fallback["copy_text"] = copy_text
+            return InlineKeyboardButton(**fallback)
 
 
 def main_reply_menu() -> ReplyKeyboardMarkup:
-    b = ReplyKeyboardBuilder()
-    b.button(text="Bulk Buy Numbers", style="success")
-    b.button(text="Active Numbers", style="primary")
-    b.button(text="Balance", style="success")
-    b.button(text="Profile", style="primary")
-    b.adjust(2, 2)
-    return b.as_markup(resize_keyboard=True)
+    keyboard = [
+        [
+            _mk_reply_btn("Bulk Buy Numbers", icon_custom_emoji_id="5298809897352193254", style="success"),
+            _mk_reply_btn("Active Numbers", icon_custom_emoji_id="5289967908309442996", style="primary"),
+        ],
+        [
+            _mk_reply_btn("Balance", icon_custom_emoji_id="5206330150433595241", style="success"),
+            _mk_reply_btn("Profile", icon_custom_emoji_id="5397693616602755866", style="primary"),
+        ],
+    ]
+    return ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
 
 
 def admin_reply_menu() -> ReplyKeyboardMarkup:
-    b = ReplyKeyboardBuilder()
     # 3-in-1 Combo Button for Stats, Users, and Active Monitor
-    b.button(text="📊 Users & Activity Analytics", style="primary")
-    b.button(text="⚙️ Buy Config (Operator/Price)", style="primary")
-    b.button(text="🚫 Manage Excluded Prefixes", style="primary")
-    b.button(text="📢 Broadcast Message", style="primary")
-    b.button(text="⏳ Extend User Subscription", style="success")
-    b.button(text="🚫 Ban / Unban User", style="danger")
-    b.button(text="❌ Unapprove / Revoke Access", style="danger")
-    b.button(text="⚙️ Toggle Maintenance", style="danger")
-    b.button(text="⬅️ Back to User Menu", style="primary")
-    b.adjust(1, 2, 2, 2, 1, 1)
-    return b.as_markup(resize_keyboard=True)
+    keyboard = [
+        [
+            _mk_reply_btn("📊 Users & Activity Analytics", icon_custom_emoji_id="5231200819986047254", style="primary"),
+        ],
+        [
+            _mk_reply_btn("⚙️ Buy Config (Operator/Price)", icon_custom_emoji_id="5193070340850327783", style="primary"),
+            _mk_reply_btn("🚫 Manage Excluded Prefixes", icon_custom_emoji_id="5280803324273115630", style="primary"),
+        ],
+        [
+            _mk_reply_btn("📢 Broadcast Message", icon_custom_emoji_id="5411563083908797492", style="primary"),
+            _mk_reply_btn("⏳ Extend User Subscription", icon_custom_emoji_id="5215394081911351762", style="success"),
+        ],
+        [
+            _mk_reply_btn("🚫 Ban / Unban User", icon_custom_emoji_id="5280803324273115630", style="danger"),
+            _mk_reply_btn("❌ Unapprove / Revoke Access", icon_custom_emoji_id="5210952531676504517", style="danger"),
+        ],
+        [
+            _mk_reply_btn("⚙️ Toggle Maintenance", icon_custom_emoji_id="6334379984760604198", style="danger"),
+        ],
+        [
+            _mk_reply_btn("⬅️ Back to User Menu", icon_custom_emoji_id="5411563083908797492", style="primary"),
+        ],
+    ]
+    return ReplyKeyboardMarkup(keyboard=keyboard, resize_keyboard=True)
 
 
 def admin_config_menu(current_op: str, current_price: float) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text=f"🏢 Operator: {current_op.upper()}", callback_data="cfg_set_operator", style="primary")
-    b.button(text=f"💲 Max Price: ${current_price:.3f}", callback_data="cfg_set_price", style="primary")
-    b.button(text="Set Any Operator", callback_data="cfg_op_any", style="success")
-    b.button(text="Set Claro Only", callback_data="cfg_op_claro", style="success")
-    b.button(text="Set Movistar Only", callback_data="cfg_op_movistar", style="success")
-    b.button(text="Set Tigo Only", callback_data="cfg_op_tigo", style="success")
-    b.button(text="Back", callback_data="menu_admin_close", style="danger")
-    b.adjust(2, 2, 2, 1)
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn(
+                f"Operator: {current_op.upper()}",
+                callback_data="cfg_set_operator",
+                icon_custom_emoji_id="5193070340850327783",
+                style="primary",
+            ),
+            _mk_inline_btn(
+                f"Max Price: ${current_price:.3f}",
+                callback_data="cfg_set_price",
+                icon_custom_emoji_id="5206330150433595241",
+                style="primary",
+            ),
+        ],
+        [
+            _mk_inline_btn("Any Operator", callback_data="cfg_op_any", icon_custom_emoji_id="6087154735125630953", style="success"),
+            _mk_inline_btn("Claro Only", callback_data="cfg_op_claro", icon_custom_emoji_id="5294010206974397371", style="success"),
+        ],
+        [
+            _mk_inline_btn("Movistar Only", callback_data="cfg_op_movistar", icon_custom_emoji_id="5294010206974397371", style="success"),
+            _mk_inline_btn("Tigo Only", callback_data="cfg_op_tigo", icon_custom_emoji_id="5294010206974397371", style="success"),
+        ],
+        [
+            _mk_inline_btn("Back", callback_data="menu_admin_close", icon_custom_emoji_id="5210952531676504517", style="danger"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def prefix_manage_menu() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="➕ Add Prefix", callback_data="pfx_add", style="success")
-    b.button(text="➖ Remove Prefix", callback_data="pfx_remove", style="primary")
-    b.button(text="🗑️ Clear All", callback_data="pfx_clear_all", style="danger")
-    b.button(text="📋 View All", callback_data="pfx_view", style="primary")
-    b.button(text="Back", callback_data="menu_admin_close", style="primary")
-    b.adjust(2, 2, 1)
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn("Add Prefix", callback_data="pfx_add", icon_custom_emoji_id="6087154735125630953", style="success"),
+            _mk_inline_btn("Remove Prefix", callback_data="pfx_remove", icon_custom_emoji_id="5210952531676504517", style="primary"),
+        ],
+        [
+            _mk_inline_btn("Clear All", callback_data="pfx_clear_all", icon_custom_emoji_id="5280803324273115630", style="danger"),
+            _mk_inline_btn("View All", callback_data="pfx_view", icon_custom_emoji_id="5231200819986047254", style="primary"),
+        ],
+        [
+            _mk_inline_btn("Back", callback_data="menu_admin_close", icon_custom_emoji_id="5411563083908797492", style="primary"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def profile_menu() -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="Change API Key", callback_data="profile_change_key", style="primary")
-    b.button(text="Back", callback_data="menu_main", style="primary")
-    b.adjust(1)
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn("Change API Key", callback_data="profile_change_key", icon_custom_emoji_id="5193070340850327783", style="primary"),
+        ],
+        [
+            _mk_inline_btn("Back", callback_data="menu_main", icon_custom_emoji_id="5411563083908797492", style="primary"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def back_button(callback_data: str = "menu_main") -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="Back", callback_data=callback_data, style="primary")
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn("Back", callback_data=callback_data, icon_custom_emoji_id="5411563083908797492", style="primary"),
+        ]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def number_action_menu(activation_id: str) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="Refresh OTP", callback_data=f"refresh_{activation_id}", style="success")
-    b.button(text="Cancel Number", callback_data=f"single_cancel_{activation_id}", style="danger")
-    b.adjust(2)
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn(
+                "Refresh OTP",
+                callback_data=f"refresh_{activation_id}",
+                icon_custom_emoji_id="6087154735125630953",
+                style="success",
+            ),
+            _mk_inline_btn(
+                "Cancel Number",
+                callback_data=f"single_cancel_{activation_id}",
+                icon_custom_emoji_id="5210952531676504517",
+                style="danger",
+            ),
+        ]
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def active_numbers_menu(activations: list) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
+    inline_keyboard = []
     for act in activations:
         aid = str(act.get("activationId", ""))
         phone = str(act.get("phoneNumber", "Unknown"))
         if aid:
-            b.button(text=f"Cancel +{phone}", callback_data=f"active_cancel_{aid}", style="danger")
+            inline_keyboard.append([
+                _mk_inline_btn(
+                    f"Cancel +{phone}",
+                    callback_data=f"active_cancel_{aid}",
+                    icon_custom_emoji_id="5210952531676504517",
+                    style="danger",
+                )
+            ])
 
-    b.button(text="Cancel All Active", callback_data="cancel_all_active", style="danger")
-    b.button(text="Back", callback_data="menu_main", style="primary")
-    b.adjust(1)
-    return b.as_markup()
+    inline_keyboard.append([
+        _mk_inline_btn("Cancel All Active", callback_data="cancel_all_active", icon_custom_emoji_id="5280803324273115630", style="danger")
+    ])
+    inline_keyboard.append([
+        _mk_inline_btn("Back", callback_data="menu_main", icon_custom_emoji_id="5411563083908797492", style="primary")
+    ])
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
 
 
 def otp_copy_menu(otp_code: str) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
     code_str = str(otp_code).strip()
-    try:
-        b.row(
-            InlineKeyboardButton(
-                text=code_str,
-                copy_text=CopyTextButton(text=code_str),
-                style="success"
-            )
-        )
-    except Exception:
-        b.button(text=code_str, callback_data="noop", style="success")
-    return b.as_markup()
+    btn = _mk_inline_btn(
+        code_str,
+        copy_text=CopyTextButton(text=code_str),
+        icon_custom_emoji_id="6087154735125630953",
+        style="success",
+    )
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
 
 
 def approval_duration_menu(user_id: int) -> InlineKeyboardMarkup:
-    b = InlineKeyboardBuilder()
-    b.button(text="1 Day", callback_data=f"appr_{user_id}_1", style="primary")
-    b.button(text="3 Days", callback_data=f"appr_{user_id}_3", style="primary")
-    b.button(text="7 Days", callback_data=f"appr_{user_id}_7", style="primary")
-    b.button(text="30 Days", callback_data=f"appr_{user_id}_30", style="primary")
-    b.button(text="Lifetime", callback_data=f"appr_{user_id}_life", style="success")
-    b.button(text="❌ Reject", callback_data=f"appr_{user_id}_reject", style="danger")
-    b.adjust(2, 3, 1)
-    return b.as_markup()
+    inline_keyboard = [
+        [
+            _mk_inline_btn("1 Day", callback_data=f"appr_{user_id}_1", icon_custom_emoji_id="5215394081911351762", style="primary"),
+            _mk_inline_btn("3 Days", callback_data=f"appr_{user_id}_3", icon_custom_emoji_id="5215394081911351762", style="primary"),
+        ],
+        [
+            _mk_inline_btn("7 Days", callback_data=f"appr_{user_id}_7", icon_custom_emoji_id="5215394081911351762", style="primary"),
+            _mk_inline_btn("30 Days", callback_data=f"appr_{user_id}_30", icon_custom_emoji_id="5215394081911351762", style="primary"),
+            _mk_inline_btn("Lifetime", callback_data=f"appr_{user_id}_life", icon_custom_emoji_id="6087154735125630953", style="success"),
+        ],
+        [
+            _mk_inline_btn("Reject", callback_data=f"appr_{user_id}_reject", icon_custom_emoji_id="5210952531676504517", style="danger"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=inline_keyboard)
