@@ -756,7 +756,8 @@ async def buy_single_number_process(
     service: str,
     country_id: int,
     client: HeroSMSClient,
-):
+) -> tuple[bool, float]:
+    """Returns (success: bool, cost_amount: float)."""
     active_op, active_price, excluded_prefixes = await asyncio.gather(
         get_active_operator(),
         get_active_max_price(),
@@ -786,10 +787,10 @@ async def buy_single_number_process(
                 timeout=6.0,
             )
         except Exception:
-            return False
+            return False, 0.0
 
         if not isinstance(res, dict) or "activationId" not in res:
-            return False
+            return False, 0.0
 
         aid = str(res["activationId"])
         phone = str(res.get("phoneNumber", "Unknown"))
@@ -804,22 +805,25 @@ async def buy_single_number_process(
 
         break
     else:
-        return False
+        return False, 0.0
 
     await db.increment_user_stats(user_id, purchased=1)
 
     cost_val = res.get("cost")
     if cost_val is not None and str(cost_val).strip() != "":
-        cost_str = f"${float(cost_val):.3f}"
+        cost_num = float(cost_val)
+        cost_str = f"${cost_num:.3f}"
     else:
         try:
             curr_bal = await asyncio.wait_for(client.get_balance(), timeout=4.0)
         except Exception:
             curr_bal = None
         if init_bal is not None and curr_bal is not None and (init_bal - curr_bal) > 0:
-            cost_str = f"${(init_bal - curr_bal):.3f}"
+            cost_num = float(init_bal - curr_bal)
+            cost_str = f"${cost_num:.3f}"
         else:
-            cost_str = f"${active_price:.3f}"
+            cost_num = float(active_price)
+            cost_str = f"${cost_num:.3f}"
 
     msg = await bot.send_message(
         chat_id,
@@ -839,7 +843,7 @@ async def buy_single_number_process(
     )
     asyncio.create_task(poll_sms(bot, chat_id, aid, phone, client))
 
-    return True
+    return True, cost_num
 
 @router.callback_query(F.data.startswith("refresh_"))
 async def cb_refresh_sms(callback: CallbackQuery):
@@ -968,8 +972,9 @@ async def process_bulk_amount(message: Message, state: FSMContext):
     )
 
     delivered_count = 0
+    total_cost = 0.0
     for i in range(amount):
-        success = await buy_single_number_process(
+        success, item_cost = await buy_single_number_process(
             message.bot,
             message.from_user.id,
             message.chat.id,
@@ -979,19 +984,21 @@ async def process_bulk_amount(message: Message, state: FSMContext):
         )
         if success:
             delivered_count += 1
+            total_cost += item_cost
         else:
             break
         await asyncio.sleep(0.08)
 
+    cost_line = f"\n{EMOJI_CARD} <b>Total Cost:</b> <code>${total_cost:.3f}</code>"
     if delivered_count == amount:
         await message.answer(
-            f"{EMOJI_TICK} <b>Order Completed:</b> Successfully purchased all <b>{delivered_count}/{amount}</b> numbers!",
+            f"{EMOJI_TICK} <b>Order Completed:</b> Successfully purchased all <b>{delivered_count}/{amount}</b> numbers!{cost_line}",
             parse_mode="HTML",
         )
     else:
         failed_count = amount - delivered_count
         await message.answer(
-            f"{EMOJI_WARN} <b>Order Finished:</b> Delivered <b>{delivered_count}/{amount}</b> numbers (Stock unavailable or limit reached: <b>{failed_count}</b> failed).",
+            f"{EMOJI_WARN} <b>Order Finished:</b> Delivered <b>{delivered_count}/{amount}</b> numbers (Stock unavailable or limit reached: <b>{failed_count}</b> failed).{cost_line}",
             parse_mode="HTML",
         )
 
@@ -1354,6 +1361,35 @@ async def process_remove_prefix(message: Message, state: FSMContext):
 
     await message.answer("\n".join(reply_lines), parse_mode="HTML")
 
+# --- Tag-Safe HTML Chunker (Prevents Unclosed Start Tag Errors) ---
+def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for block in blocks:
+        candidate = f"{current}\n{block}" if current else block
+        if len(candidate) <= max_len:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            if len(block) <= max_len:
+                current = block
+            else:
+                # Split oversized single block along line boundaries
+                sub_current = ""
+                for line in block.split("\n"):
+                    sub_cand = f"{sub_current}\n{line}" if sub_current else line
+                    if len(sub_cand) <= max_len:
+                        sub_current = sub_cand
+                    else:
+                        if sub_current:
+                            chunks.append(sub_current)
+                        sub_current = line
+                current = sub_current
+    if current:
+        chunks.append(current)
+    return chunks
+
 # --- Ultra-Fast Fault-Tolerant 3-in-1 Combo Analytics Builder ---
 def analytics_action_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
@@ -1365,20 +1401,20 @@ def analytics_action_keyboard() -> InlineKeyboardMarkup:
         ]
     )
 
-async def build_analytics_report() -> tuple[str, float]:
+async def build_analytics_report() -> tuple[list[str], float]:
     t_start = time.perf_counter()
     try:
         users = await asyncio.wait_for(db.get_approved_users(), timeout=5.0)
     except Exception as e:
         elapsed = time.perf_counter() - t_start
         return (
-            f"{EMOJI_CROSS} <b>Database Error:</b> Could not load users ({html.escape(str(e))}).",
+            [f"{EMOJI_CROSS} <b>Database Error:</b> Could not load users ({html.escape(str(e))})."],
             elapsed,
         )
 
     if not users:
         elapsed = time.perf_counter() - t_start
-        return f"{EMOJI_WARN} <b>No approved users found.</b>", elapsed
+        return [f"{EMOJI_WARN} <b>No approved users found.</b>"], elapsed
 
     async def fetch_user_metrics(u: dict):
         uid = u["user_id"]
@@ -1386,24 +1422,22 @@ async def build_analytics_report() -> tuple[str, float]:
 
         async def get_bal_safe() -> str:
             if not api_key:
-                return "Not Set"
+                return "N/A"
             try:
                 client = HeroSMSClient(api_key)
                 bal = await asyncio.wait_for(client.get_balance(), timeout=2.5)
                 if bal is not None:
                     return f"${float(bal):.3f}"
-                return "API Error"
-            except asyncio.TimeoutError:
-                return "API Timeout"
+                return "N/A"
             except Exception:
-                return "API Error"
+                return "N/A"
 
         results = await asyncio.gather(
             get_bal_safe(),
             get_bd_user_otp_stats(uid),
             return_exceptions=True,
         )
-        bal_str = results[0] if isinstance(results[0], str) else "API Error"
+        bal_str = results[0] if isinstance(results[0], str) else "N/A"
         if isinstance(results[1], tuple) and len(results[1]) == 2:
             today_otp, yest_otp = results[1]
         else:
@@ -1420,13 +1454,12 @@ async def build_analytics_report() -> tuple[str, float]:
         if isinstance(item, tuple) and len(item) == 3:
             metrics_list.append(item)
         else:
-            metrics_list.append(("API Error", 0, 0))
+            metrics_list.append(("N/A", 0, 0))
 
     total_bot_bought = sum(int(u.get("total_purchased") or 0) for u in users)
     total_bot_otps = sum(int(u.get("total_otps") or 0) for u in users)
     total_today_otps = sum(m[1] for m in metrics_list)
     total_yest_otps = sum(m[2] for m in metrics_list)
-    api_issue_count = sum(1 for m in metrics_list if m[0] in ("API Error", "API Timeout"))
     overall_success_rate = (
         (total_bot_otps / total_bot_bought * 100) if total_bot_bought > 0 else 0.0
     )
@@ -1434,24 +1467,19 @@ async def build_analytics_report() -> tuple[str, float]:
     now_utc = datetime.now(timezone.utc)
     now_bd_str = get_bd_now().strftime("%d %b %Y, %I:%M %p BD")
 
-    lines = [
-        f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n",
-        f"{EMOJI_CLOCK} <b>BD Time:</b> <code>{now_bd_str}</code>",
-        f"{EMOJI_USER} <b>Approved Users:</b> <code>{len(users)}</code>",
-        f"{EMOJI_BOX} <b>Total Bought (Lifetime):</b> <code>{total_bot_bought}</code>",
-        f"{EMOJI_CARD} <b>Today OTPs (BD):</b> <code>{total_today_otps}</code> | <b>Yesterday OTPs:</b> <code>{total_yest_otps}</code>",
-        f"{EMOJI_CARD} <b>Total OTPs (Lifetime):</b> <code>{total_bot_otps}</code>",
-        f"{EMOJI_TICK} <b>Overall Success Rate:</b> <b>{overall_success_rate:.1f}%</b>",
-    ]
-    if api_issue_count > 0:
-        lines.append(
-            f"{EMOJI_WARN} <b>API Status Alert:</b> <code>{api_issue_count}</code> user key(s) timed out or failed"
-        )
+    header_block = (
+        f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n\n"
+        f"{EMOJI_CLOCK} <b>BD Time:</b> <code>{now_bd_str}</code>\n"
+        f"{EMOJI_USER} <b>Approved Users:</b> <code>{len(users)}</code>\n"
+        f"{EMOJI_BOX} <b>Total Bought (Lifetime):</b> <code>{total_bot_bought}</code>\n"
+        f"{EMOJI_CARD} <b>Today OTPs (BD):</b> <code>{total_today_otps}</code> | <b>Yesterday OTPs:</b> <code>{total_yest_otps}</code>\n"
+        f"{EMOJI_CARD} <b>Total OTPs (Lifetime):</b> <code>{total_bot_otps}</code>\n"
+        f"{EMOJI_TICK} <b>Overall Success Rate:</b> <b>{overall_success_rate:.1f}%</b>\n\n"
+        f"───────────────────\n"
+        f"{EMOJI_USER} <b>Per-User Detailed Breakdown:</b>"
+    )
 
-    lines.extend([
-        f"\n───────────────────",
-        f"{EMOJI_USER} <b>Per-User Detailed Breakdown:</b>\n",
-    ])
+    blocks = [header_block]
 
     for idx, (u, (user_bal_str, daily_otp, yest_otp)) in enumerate(
         zip(users, metrics_list), 1
@@ -1483,23 +1511,24 @@ async def build_analytics_report() -> tuple[str, float]:
             f"<code>{u['api_key'][:8]}...</code>" if u.get("api_key") else "<i>Not Set</i>"
         )
         bal_display = (
-            f"<code>{user_bal_str}</code>"
-            if user_bal_str in ("API Error", "API Timeout", "Not Set")
+            "<code>N/A</code>"
+            if user_bal_str == "N/A"
             else f"<b>{user_bal_str}</b>"
         )
 
-        lines.append(
+        user_block = (
             f"<b>{idx}. {full_name_clean}</b> ({uname})\n"
             f" ├ {EMOJI_ID} <b>ID:</b> <code>{u['user_id']}</code> | <b>Bal:</b> {bal_display}\n"
             f" ├ {EMOJI_KEY} <b>Key:</b> {api_preview} | <b>Sub:</b> <code>{time_left_str}</code>\n"
             f" ├ {EMOJI_BOX} <b>Bought:</b> <b>{total_purchased}</b> | <b>Today (BD):</b> <b>{daily_otp}</b> | <b>Yesterday:</b> <b>{yest_otp}</b>\n"
-            f" └ {EMOJI_CHART} <b>Total OTP:</b> <b>{total_otps}</b> (<b>Success:</b> <b>{user_success_rate:.1f}%</b>)\n"
+            f" └ {EMOJI_CHART} <b>Total OTP:</b> <b>{total_otps}</b> (<b>Success:</b> <b>{user_success_rate:.1f}%</b>)"
         )
+        blocks.append(user_block)
 
     elapsed = time.perf_counter() - t_start
-    lines.append(f"{EMOJI_CLOCK} <i>Generated in {elapsed:.2f}s (Concurrent & Fault-Tolerant)</i>")
+    blocks.append(f"{EMOJI_CLOCK} <i>Generated in {elapsed:.2f}s (Concurrent & Fault-Tolerant)</i>")
     logging.info(f"Analytics report generated in {elapsed:.2f}s for {len(users)} users")
-    return "\n".join(lines), elapsed
+    return split_html_chunks(blocks, max_len=3600), elapsed
 
 @router.message(F.text.in_({"Users & Activity Analytics", "📊 Users & Activity Analytics"}))
 async def admin_combined_analytics(message: Message):
@@ -1507,18 +1536,14 @@ async def admin_combined_analytics(message: Message):
         return
     try:
         async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
-            text, _ = await build_analytics_report()
+            chunks, _ = await build_analytics_report()
             markup = analytics_action_keyboard()
-            if len(text) > 4000:
-                chunks = [text[j : j + 4000] for j in range(0, len(text), 4000)]
-                for i, chunk in enumerate(chunks):
-                    await message.answer(
-                        chunk,
-                        reply_markup=markup if i == len(chunks) - 1 else None,
-                        parse_mode="HTML",
-                    )
-            else:
-                await message.answer(text, reply_markup=markup, parse_mode="HTML")
+            for i, chunk in enumerate(chunks):
+                await message.answer(
+                    chunk,
+                    reply_markup=markup if i == len(chunks) - 1 else None,
+                    parse_mode="HTML",
+                )
     except Exception as e:
         logging.error(f"Analytics handler failed: {e}")
         await message.answer(
@@ -1532,19 +1557,19 @@ async def cb_admin_refresh_analytics(callback: CallbackQuery):
         return await callback.answer("Unauthorized", show_alert=True)
     await callback.answer("Refreshing analytics...")
     try:
-        text, _ = await build_analytics_report()
+        chunks, _ = await build_analytics_report()
         markup = analytics_action_keyboard()
-        if len(text) > 4000:
-            chunks = [text[j : j + 4000] for j in range(0, len(text), 4000)]
-            await callback.message.edit_text(chunks[0], parse_mode="HTML")
-            for i, chunk in enumerate(chunks[1:], 1):
-                await callback.message.answer(
-                    chunk,
-                    reply_markup=markup if i == len(chunks) - 1 else None,
-                    parse_mode="HTML",
-                )
-        else:
-            await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+        await callback.message.edit_text(
+            chunks[0],
+            reply_markup=markup if len(chunks) == 1 else None,
+            parse_mode="HTML",
+        )
+        for i, chunk in enumerate(chunks[1:], 1):
+            await callback.message.answer(
+                chunk,
+                reply_markup=markup if i == len(chunks) - 1 else None,
+                parse_mode="HTML",
+            )
     except Exception as e:
         logging.warning(f"Analytics refresh edit skipped: {e}")
 
