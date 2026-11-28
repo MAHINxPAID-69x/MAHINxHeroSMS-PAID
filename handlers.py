@@ -12,7 +12,9 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
+    ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
 from aiogram.utils.chat_action import ChatActionSender
@@ -635,11 +637,26 @@ async def cmd_start(message: Message, state: FSMContext):
             )
             await state.set_state(BotStates.waiting_for_api_key)
         else:
-            await message.answer(
-                f"{EMOJI_TICK} <b>Welcome Back!</b> Select an option below:",
-                reply_markup=kb.main_reply_menu(),
-                parse_mode="HTML",
-            )
+            welcome_text = f"{EMOJI_TICK} <b>Welcome Back!</b> Select an option below:"
+            try:
+                await message.answer(
+                    welcome_text,
+                    reply_markup=kb.main_reply_menu(),
+                    parse_mode="HTML",
+                )
+            except Exception:
+                fallback_kb = ReplyKeyboardMarkup(
+                    keyboard=[
+                        [KeyboardButton(text="Bulk Buy Numbers"), KeyboardButton(text="Active Numbers")],
+                        [KeyboardButton(text="Balance"), KeyboardButton(text="Profile")],
+                    ],
+                    resize_keyboard=True,
+                )
+                await message.answer(
+                    welcome_text,
+                    reply_markup=fallback_kb,
+                    parse_mode="HTML",
+                )
 
 
 @router.callback_query(F.data.startswith("appr_"))
