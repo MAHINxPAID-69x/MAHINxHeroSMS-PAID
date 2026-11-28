@@ -53,35 +53,43 @@ MENU_BUTTONS = [
     "Balance",
     "Profile",
     "Users & Activity Analytics",
+    "📊 Users & Activity Analytics",
     "Buy Config (Operator/Price)",
+    "⚙️ Buy Config (Operator/Price)",
     "Manage Excluded Prefixes",
+    "🚫 Manage Excluded Prefixes",
     "Broadcast Message",
+    "📢 Broadcast Message",
     "Ban / Unban User",
+    "🚫 Ban / Unban User",
     "Unapprove / Revoke Access",
+    "❌ Unapprove / Revoke Access",
     "Extend User Subscription",
+    "⏳ Extend User Subscription",
     "Toggle Maintenance",
+    "⚙️ Toggle Maintenance",
+    "⚙ Toggle Maintenance",
     "Clear Cache",
     "Back to User Menu",
+    "⬅️ Back to User Menu",
 ]
 
-# --- OTP Group Emojis (Preserved from Original) ---
-EMOJI_USER    = '<tg-emoji emoji-id="5397693616602755866">👤</tg-emoji>'
+# --- Verified Custom Premium Emojis (Clean Single-Icon Set) ---
+EMOJI_USER    = '<tg-emoji emoji-id="5249053508681883137">👤</tg-emoji>'
 EMOJI_ID      = '<tg-emoji emoji-id="5289967908309442996">🆔</tg-emoji>'
 EMOJI_FLAG    = '<tg-emoji emoji-id="5294010206974397371">🇨🇴</tg-emoji>'
 EMOJI_CLOCK   = '<tg-emoji emoji-id="5215394081911351762">⏰</tg-emoji>'
 EMOJI_CHART   = '<tg-emoji emoji-id="5231200819986047254">📊</tg-emoji>'
+EMOJI_TICK    = '<tg-emoji emoji-id="6087154735125630953">✅</tg-emoji>'
+EMOJI_CROSS   = '<tg-emoji emoji-id="5321012601939838274">❌</tg-emoji>'
+EMOJI_WARN    = '<tg-emoji emoji-id="5420323339723881652">⚠️</tg-emoji>'
 EMOJI_CARD    = '<tg-emoji emoji-id="5206330150433595241">💳</tg-emoji>'
-
-# --- Refreshed Custom Emojis for Bot UI & Checker ---
-EMOJI_TICK    = '<tg-emoji emoji-id="5283084125192590161">✅</tg-emoji>'
-EMOJI_CROSS   = '<tg-emoji emoji-id="5100304499056844996">❌</tg-emoji>'
-EMOJI_WARN    = '<tg-emoji emoji-id="5098337704682984714">⚠️</tg-emoji>'
-EMOJI_BOX     = '<tg-emoji emoji-id="5257812301399725616">📦</tg-emoji>'
-EMOJI_KEY     = '<tg-emoji emoji-id="5176966310920983412">🔑</tg-emoji>'
-EMOJI_LOCK    = '<tg-emoji emoji-id="5334379984760604198">🔒</tg-emoji>'
-EMOJI_BAN     = '<tg-emoji emoji-id="5100388225149310843">🚫</tg-emoji>'
-EMOJI_PLANE   = '<tg-emoji emoji-id="5165465711352223465">🛫</tg-emoji>'
-EMOJI_SIREN   = '<tg-emoji emoji-id="5257780484281997093">🚨</tg-emoji>'
+EMOJI_BOX     = '<tg-emoji emoji-id="5298809897352193254">📦</tg-emoji>'
+EMOJI_KEY     = '<tg-emoji emoji-id="5193070340850327783">🔑</tg-emoji>'
+EMOJI_LOCK    = '<tg-emoji emoji-id="6334379984760604198">🔒</tg-emoji>'
+EMOJI_BAN     = '<tg-emoji emoji-id="5280803324273115630">🚫</tg-emoji>'
+EMOJI_PLANE   = '<tg-emoji emoji-id="5411563083908797492">🛫</tg-emoji>'
+EMOJI_SIREN   = '<tg-emoji emoji-id="5395695537687123235">🚨</tg-emoji>'
 
 # --- In-Memory Speed Cache & Concurrency Guards ---
 USER_CACHE = {}
@@ -157,6 +165,7 @@ def get_bd_date_keys() -> tuple[str, str]:
     return today_str, yesterday_str
 
 async def record_bd_user_otp(user_id: int) -> int:
+    """Records OTP strictly by Bangladesh Standard Time (resets 12:00 AM BD)."""
     today_str, _ = get_bd_date_keys()
     key = f"bd_otp_{today_str}_{user_id}"
     try:
@@ -173,6 +182,7 @@ async def record_bd_user_otp(user_id: int) -> int:
     return new_val
 
 async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int]:
+    """Returns (today_otps_bd, yesterday_otps_bd) strictly aligned to 12:00 AM BD."""
     today_str, yesterday_str = get_bd_date_keys()
     today_key = f"bd_otp_{today_str}_{user_id}"
     yest_key = f"bd_otp_{yesterday_str}_{user_id}"
@@ -225,7 +235,7 @@ async def forward_to_log_group(bot, user_id: int, phone: str, aid: str, code: st
         f"{EMOJI_FLAG} <b>Number:</b> <code>+{clean_p}</code>\n"
         f"{EMOJI_CARD} <b>Activation ID:</b> <code>{aid}</code>\n\n"
         f"{EMOJI_CLOCK} <b>Time:</b> {now_bd_str}\n"
-        f"{EMOJI_CHART} <b>Today OTPs:</b> <b>{daily_count}</b>"
+        f"{EMOJI_CHART} <b>Today OTPs (BD):</b> <b>{daily_count}</b>"
     )
     try:
         await bot.send_message(
@@ -474,6 +484,7 @@ async def handle_herosms_webhook(request):
     return web.Response(text="Ignored")
 
 async def poll_sms(bot, chat_id: int, activation_id: str, phone: str, client: HeroSMSClient):
+    # 300 * 4s = 1200 seconds = Full 20 Minutes Polling
     for _ in range(300):
         await asyncio.sleep(4)
         row = await db.get_activation(activation_id)
@@ -797,13 +808,9 @@ async def buy_single_number_process(
 
     await db.increment_user_stats(user_id, purchased=1)
 
-    # Exact Rate resolution matching original logic
     cost_val = res.get("cost")
     if cost_val is not None and str(cost_val).strip() != "":
-        try:
-            cost_str = f"${float(cost_val):.3f}"
-        except Exception:
-            cost_str = f"${active_price:.3f}"
+        cost_str = f"${float(cost_val):.3f}"
     else:
         try:
             curr_bal = await asyncio.wait_for(client.get_balance(), timeout=4.0)
@@ -1105,7 +1112,7 @@ async def cmd_admin(message: Message):
         parse_mode="HTML",
     )
 
-@router.message(F.text == "Back to User Menu")
+@router.message(F.text.in_({"Back to User Menu", "⬅️ Back to User Menu"}))
 async def back_to_user_menu(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1115,7 +1122,7 @@ async def back_to_user_menu(message: Message):
         parse_mode="HTML",
     )
 
-@router.message(F.text == "Buy Config (Operator/Price)")
+@router.message(F.text.in_({"Buy Config (Operator/Price)", "⚙️ Buy Config (Operator/Price)"}))
 async def admin_buy_config(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1219,7 +1226,7 @@ async def cb_admin_menu_close(callback: CallbackQuery, state: FSMContext):
     except Exception:
         pass
 
-@router.message(F.text == "Manage Excluded Prefixes")
+@router.message(F.text.in_({"Manage Excluded Prefixes", "🚫 Manage Excluded Prefixes"}))
 async def admin_manage_prefixes(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1494,7 +1501,7 @@ async def build_analytics_report() -> tuple[str, float]:
     logging.info(f"Analytics report generated in {elapsed:.2f}s for {len(users)} users")
     return "\n".join(lines), elapsed
 
-@router.message(F.text == "Users & Activity Analytics")
+@router.message(F.text.in_({"Users & Activity Analytics", "📊 Users & Activity Analytics"}))
 async def admin_combined_analytics(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1564,7 +1571,7 @@ async def cmd_admin_clear_cache(message: Message):
         parse_mode="HTML",
     )
 
-@router.message(F.text == "Toggle Maintenance")
+@router.message(F.text.in_({"Toggle Maintenance", "⚙️ Toggle Maintenance", "⚙ Toggle Maintenance"}))
 async def admin_toggle_maint(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1581,7 +1588,7 @@ async def admin_toggle_maint(message: Message):
         parse_mode="HTML",
     )
 
-@router.message(F.text == "Ban / Unban User")
+@router.message(F.text.in_({"Ban / Unban User", "🚫 Ban / Unban User"}))
 async def admin_req_ban(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1624,7 +1631,7 @@ async def process_ban_id(message: Message, state: FSMContext):
     )
     await state.clear()
 
-@router.message(F.text == "Unapprove / Revoke Access")
+@router.message(F.text.in_({"Unapprove / Revoke Access", "❌ Unapprove / Revoke Access"}))
 async def admin_revoke_access_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1670,7 +1677,7 @@ async def process_unapprove_id(message: Message, state: FSMContext):
             pass
     await state.clear()
 
-@router.message(F.text == "Extend User Subscription")
+@router.message(F.text.in_({"Extend User Subscription", "⏳ Extend User Subscription"}))
 async def admin_extend_user_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1759,7 +1766,7 @@ async def process_extend_days(message: Message, state: FSMContext):
                 f"{EMOJI_CROSS} <b>Failed to extend subscription.</b>", parse_mode="HTML"
             )
 
-@router.message(F.text == "Broadcast Message")
+@router.message(F.text.in_({"Broadcast Message", "📢 Broadcast Message"}))
 async def admin_req_broadcast(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
