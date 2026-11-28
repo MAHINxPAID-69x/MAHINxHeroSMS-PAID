@@ -12,9 +12,7 @@ from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    KeyboardButton,
     Message,
-    ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
 from aiogram.utils.chat_action import ChatActionSender
@@ -27,15 +25,12 @@ from states import BotStates
 router = Router()
 global_bot = None
 
-
 def set_bot_instance(bot):
     global global_bot
     global_bot = bot
 
-
 def get_bot_instance():
     return global_bot
-
 
 ADMIN_ID = 7266067201
 COLOMBIA_ID = 33
@@ -58,37 +53,45 @@ MENU_BUTTONS = [
     "Balance",
     "Profile",
     "Users & Activity Analytics",
+    "📊 Users & Activity Analytics",
     "Buy Config (Operator/Price)",
+    "⚙️ Buy Config (Operator/Price)",
     "Manage Excluded Prefixes",
+    "🚫 Manage Excluded Prefixes",
     "Broadcast Message",
+    "📢 Broadcast Message",
     "Ban / Unban User",
+    "🚫 Ban / Unban User",
     "Unapprove / Revoke Access",
+    "❌ Unapprove / Revoke Access",
     "Extend User Subscription",
+    "⏳ Extend User Subscription",
     "Toggle Maintenance",
+    "⚙️ Toggle Maintenance",
+    "⚙ Toggle Maintenance",
     "Clear Cache",
     "Back to User Menu",
+    "⬅️ Back to User Menu",
 ]
 
-# --- OTP Group Emojis (Preserved) ---
-EMOJI_USER = '<tg-emoji emoji-id="5397693616602755866">👤</tg-emoji>'
-EMOJI_ID = '<tg-emoji emoji-id="5289967908309442996">🆔</tg-emoji>'
-EMOJI_FLAG = '<tg-emoji emoji-id="5294010206974397371">🇨🇴</tg-emoji>'
-EMOJI_CLOCK = '<tg-emoji emoji-id="5215394081911351762">⏰</tg-emoji>'
-EMOJI_CHART = '<tg-emoji emoji-id="5231200819986047254">📊</tg-emoji>'
-EMOJI_CARD = '<tg-emoji emoji-id="5206330150433595241">💳</tg-emoji>'
+# --- Verified Custom Premium Emojis (Clean Single-Icon Set) ---
+EMOJI_USER    = '<tg-emoji emoji-id="5249053508681883137">👤</tg-emoji>'
+EMOJI_ID      = '<tg-emoji emoji-id="5289967908309442996">🆔</tg-emoji>'
+EMOJI_FLAG    = '<tg-emoji emoji-id="5294010206974397371">🇨🇴</tg-emoji>'
+EMOJI_CLOCK   = '<tg-emoji emoji-id="5215394081911351762">⏰</tg-emoji>'
+EMOJI_CHART   = '<tg-emoji emoji-id="5231200819986047254">📊</tg-emoji>'
+EMOJI_TICK    = '<tg-emoji emoji-id="6087154735125630953">✅</tg-emoji>'
+EMOJI_CROSS   = '<tg-emoji emoji-id="5321012601939838274">❌</tg-emoji>'
+EMOJI_WARN    = '<tg-emoji emoji-id="5420323339723881652">⚠️</tg-emoji>'
+EMOJI_CARD    = '<tg-emoji emoji-id="5206330150433595241">💳</tg-emoji>'
+EMOJI_BOX     = '<tg-emoji emoji-id="5298809897352193254">📦</tg-emoji>'
+EMOJI_KEY     = '<tg-emoji emoji-id="5193070340850327783">🔑</tg-emoji>'
+EMOJI_LOCK    = '<tg-emoji emoji-id="6334379984760604198">🔒</tg-emoji>'
+EMOJI_BAN     = '<tg-emoji emoji-id="5280803324273115630">🚫</tg-emoji>'
+EMOJI_PLANE   = '<tg-emoji emoji-id="5411563083908797492">🛫</tg-emoji>'
+EMOJI_SIREN   = '<tg-emoji emoji-id="5395695537687123235">🚨</tg-emoji>'
 
-# --- Refreshed Custom Emojis for Bot UI & Checker ---
-EMOJI_TICK = '<tg-emoji emoji-id="5283084125192590161">✅</tg-emoji>'
-EMOJI_CROSS = '<tg-emoji emoji-id="5100304499056844996">❌</tg-emoji>'
-EMOJI_WARN = '<tg-emoji emoji-id="5098337704682984714">⚠️</tg-emoji>'
-EMOJI_BOX = '<tg-emoji emoji-id="5257812301399725616">📦</tg-emoji>'
-EMOJI_KEY = '<tg-emoji emoji-id="5176966310920983412">🔑</tg-emoji>'
-EMOJI_LOCK = '<tg-emoji emoji-id="5334379984760604198">🔒</tg-emoji>'
-EMOJI_BAN = '<tg-emoji emoji-id="5100388225149310843">🚫</tg-emoji>'
-EMOJI_PLANE = '<tg-emoji emoji-id="5165465711352223465">🛫</tg-emoji>'
-EMOJI_SIREN = '<tg-emoji emoji-id="5257780484281997093">🚨</tg-emoji>'
-
-# --- In-Memory Speed Cache, Activity & Concurrency Guards ---
+# --- In-Memory Speed Cache & Concurrency Guards ---
 USER_CACHE = {}
 SETTINGS_CACHE = {}
 PROCESSING_AIDS = set()
@@ -96,22 +99,8 @@ USER_LAST_ACTIVE: dict[int, float] = {}
 USER_LAST_OTP_TIME: dict[int, str] = {}
 ANALYTICS_MSG_GROUPS: dict[int, list[int]] = {}
 
-
-def _safe_float(val: any, fallback: float = 0.0) -> float:
-    if val is None:
-        return fallback
-    try:
-        cleaned = str(val).replace(",", ".").strip()
-        if not cleaned:
-            return fallback
-        return float(cleaned)
-    except Exception:
-        return fallback
-
-
 def touch_user_activity(user_id: int):
     USER_LAST_ACTIVE[user_id] = time.time()
-
 
 def is_user_online(user_id: int, window_sec: int = 1200) -> bool:
     last_ts = USER_LAST_ACTIVE.get(user_id)
@@ -119,14 +108,12 @@ def is_user_online(user_id: int, window_sec: int = 1200) -> bool:
         return False
     return (time.time() - last_ts) <= window_sec
 
-
 def clear_all_caches() -> tuple[int, int]:
     u_count = len(USER_CACHE)
     s_count = len(SETTINGS_CACHE)
     USER_CACHE.clear()
     SETTINGS_CACHE.clear()
     return u_count, s_count
-
 
 async def get_cached_user(user_id: int):
     if user_id in USER_CACHE:
@@ -136,10 +123,8 @@ async def get_cached_user(user_id: int):
         USER_CACHE[user_id] = user
     return user
 
-
 def invalidate_user_cache(user_id: int):
     USER_CACHE.pop(user_id, None)
-
 
 async def get_cached_setting(key: str, default: str = ""):
     if key in SETTINGS_CACHE:
@@ -150,30 +135,26 @@ async def get_cached_setting(key: str, default: str = ""):
     SETTINGS_CACHE[key] = val
     return val
 
-
 async def update_cached_setting(key: str, val: str):
     SETTINGS_CACHE[key] = val
     await db.set_setting(key, val)
 
-
 async def get_active_operator() -> str:
     return await get_cached_setting("buy_operator", DEFAULT_OPERATOR)
 
-
 async def get_active_max_price() -> float:
     val = await get_cached_setting("buy_max_price", str(DEFAULT_MAX_PRICE))
-    parsed = _safe_float(val, DEFAULT_MAX_PRICE)
-    return parsed if parsed > 0 else DEFAULT_MAX_PRICE
-
+    try:
+        return float(val)
+    except Exception:
+        return DEFAULT_MAX_PRICE
 
 async def get_active_prefixes() -> list:
     val = await get_cached_setting("buy_excluded_prefixes", json.dumps(DEFAULT_PREFIXES))
     try:
-        data = json.loads(val)
-        return data if isinstance(data, list) else DEFAULT_PREFIXES
+        return json.loads(val)
     except Exception:
         return DEFAULT_PREFIXES
-
 
 def is_prefix_excluded(phone: str, prefixes: list) -> bool:
     if not phone:
@@ -185,18 +166,15 @@ def is_prefix_excluded(phone: str, prefixes: list) -> bool:
             return True
     return False
 
-
 # --- Bangladesh Timezone (UTC+6) Daily, Yesterday & Last OTP Tracker ---
 def get_bd_now() -> datetime:
     return datetime.now(BD_TZ)
-
 
 def get_bd_date_keys() -> tuple[str, str]:
     now_bd = get_bd_now()
     today_str = now_bd.strftime("%Y-%m-%d")
     yesterday_str = (now_bd - timedelta(days=1)).strftime("%Y-%m-%d")
     return today_str, yesterday_str
-
 
 async def record_bd_user_otp(user_id: int) -> int:
     """Records OTP strictly by Bangladesh Standard Time (resets 12:00 AM BD)."""
@@ -210,7 +188,7 @@ async def record_bd_user_otp(user_id: int) -> int:
     last_key = f"bd_last_otp_{user_id}"
     try:
         raw = await db.get_setting(key)
-        curr = int(raw) if raw is not None and str(raw).strip().isdigit() else 0
+        curr = int(raw) if raw is not None else 0
     except Exception:
         curr = 0
     new_val = curr + 1
@@ -225,7 +203,6 @@ async def record_bd_user_otp(user_id: int) -> int:
         pass
     return new_val
 
-
 async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int, str]:
     """Returns (today_otps_bd, yesterday_otps_bd, last_otp_time_str)."""
     today_str, yesterday_str = get_bd_date_keys()
@@ -239,8 +216,8 @@ async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int, str]:
             db.get_setting(last_key),
             return_exceptions=True,
         )
-        t_val = int(t_raw) if isinstance(t_raw, (str, int)) and str(t_raw).strip().isdigit() else 0
-        y_val = int(y_raw) if isinstance(y_raw, (str, int)) and str(y_raw).strip().isdigit() else 0
+        t_val = int(t_raw) if isinstance(t_raw, (str, int)) and str(t_raw).isdigit() else 0
+        y_val = int(y_raw) if isinstance(y_raw, (str, int)) and str(y_raw).isdigit() else 0
         if t_val == 0 and t_raw is None:
             try:
                 fallback_val = await db.get_user_daily_otp(user_id)
@@ -256,7 +233,6 @@ async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int, str]:
     except Exception:
         return 0, 0, "Never"
 
-
 async def auto_cancel_bad_number_worker(client: HeroSMSClient, aid: str, phone: str, user_id: int):
     await asyncio.sleep(125)
     try:
@@ -267,7 +243,6 @@ async def auto_cancel_bad_number_worker(client: HeroSMSClient, aid: str, phone: 
             await db.delete_activation(aid)
     except Exception as e:
         logging.warning(f"Auto-cancel worker error for {aid}: {e}")
-
 
 async def forward_to_log_group(bot, user_id: int, phone: str, aid: str, code: str):
     clean_p = str(phone).lstrip("+").strip()
@@ -300,7 +275,6 @@ async def forward_to_log_group(bot, user_id: int, phone: str, aid: str, code: st
         )
     except Exception as e:
         logging.error(f"Failed to post in OTP log group {OTP_LOG_GROUP_ID}: {e}")
-
 
 def format_tg_status(raw_status: any) -> tuple:
     if raw_status is None:
@@ -340,7 +314,6 @@ def format_tg_status(raw_status: any) -> tuple:
     clean = re.sub(r"phone_number_", "", st, flags=re.IGNORECASE).replace("_", " ").strip().title()
     return f"{EMOJI_WARN} {clean}", False
 
-
 async def is_allowed(user_id: int) -> bool:
     touch_user_activity(user_id)
     if user_id == ADMIN_ID:
@@ -372,7 +345,6 @@ async def is_allowed(user_id: int) -> bool:
     if maintenance == "1":
         return False
     return True
-
 
 async def background_check_and_update(
     bot,
@@ -429,7 +401,6 @@ async def background_check_and_update(
             asyncio.create_task(auto_cancel_bad_number_worker(client, aid, phone, user_id))
     except Exception as e:
         logging.warning(f"Background check error for {phone}: {e}")
-
 
 async def finalize_otp_delivery(
     bot,
@@ -499,7 +470,6 @@ async def finalize_otp_delivery(
     finally:
         PROCESSING_AIDS.discard(aid)
 
-
 async def handle_herosms_webhook(request):
     data = {}
     try:
@@ -543,8 +513,8 @@ async def handle_herosms_webhook(request):
         return web.Response(text="OK")
     return web.Response(text="Ignored")
 
-
 async def poll_sms(bot, chat_id: int, activation_id: str, phone: str, client: HeroSMSClient):
+    # 300 * 4s = 1200 seconds = Full 20 Minutes Polling
     for _ in range(300):
         await asyncio.sleep(4)
         row = await db.get_activation(activation_id)
@@ -572,7 +542,6 @@ async def poll_sms(bot, chat_id: int, activation_id: str, phone: str, client: He
                     return
         except Exception:
             pass
-
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
@@ -637,27 +606,11 @@ async def cmd_start(message: Message, state: FSMContext):
             )
             await state.set_state(BotStates.waiting_for_api_key)
         else:
-            welcome_text = f"{EMOJI_TICK} <b>Welcome Back!</b> Select an option below:"
-            try:
-                await message.answer(
-                    welcome_text,
-                    reply_markup=kb.main_reply_menu(),
-                    parse_mode="HTML",
-                )
-            except Exception:
-                fallback_kb = ReplyKeyboardMarkup(
-                    keyboard=[
-                        [KeyboardButton(text="Bulk Buy Numbers"), KeyboardButton(text="Active Numbers")],
-                        [KeyboardButton(text="Balance"), KeyboardButton(text="Profile")],
-                    ],
-                    resize_keyboard=True,
-                )
-                await message.answer(
-                    welcome_text,
-                    reply_markup=fallback_kb,
-                    parse_mode="HTML",
-                )
-
+            await message.answer(
+                f"{EMOJI_TICK} <b>Welcome Back!</b> Select an option below:",
+                reply_markup=kb.main_reply_menu(),
+                parse_mode="HTML",
+            )
 
 @router.callback_query(F.data.startswith("appr_"))
 async def cb_approval_action(callback: CallbackQuery):
@@ -703,7 +656,6 @@ async def cb_approval_action(callback: CallbackQuery):
         except Exception:
             pass
 
-
 @router.message(BotStates.waiting_for_api_key)
 async def process_api_key(message: Message, state: FSMContext):
     if not await is_allowed(message.from_user.id):
@@ -743,7 +695,6 @@ async def process_api_key(message: Message, state: FSMContext):
                 parse_mode="HTML",
             )
 
-
 @router.callback_query(F.data == "menu_main")
 async def cb_menu_main(callback: CallbackQuery, state: FSMContext):
     await state.clear()
@@ -758,7 +709,6 @@ async def cb_menu_main(callback: CallbackQuery, state: FSMContext):
         reply_markup=kb.main_reply_menu(),
         parse_mode="HTML",
     )
-
 
 @router.message(F.text == "Profile")
 async def text_profile(message: Message):
@@ -789,7 +739,6 @@ async def text_profile(message: Message):
         )
         await message.answer(text, reply_markup=kb.profile_menu(), parse_mode="HTML")
 
-
 @router.callback_query(F.data == "profile_change_key")
 async def cb_change_key(callback: CallbackQuery, state: FSMContext):
     if not await is_allowed(callback.from_user.id):
@@ -800,7 +749,6 @@ async def cb_change_key(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_api_key)
-
 
 @router.message(F.text == "Balance")
 async def text_balance(message: Message):
@@ -832,7 +780,6 @@ async def text_balance(message: Message):
                 f"{EMOJI_CROSS} <b>Error fetching balance.</b> Please try again.",
                 parse_mode="HTML",
             )
-
 
 async def buy_single_number_process(
     bot,
@@ -897,15 +844,15 @@ async def buy_single_number_process(
 
     cost_val = res.get("cost")
     if cost_val is not None and str(cost_val).strip() != "":
-        cost_num = _safe_float(cost_val, active_price)
+        cost_num = float(cost_val)
         cost_str = f"${cost_num:.3f}"
     else:
         try:
             curr_bal = await asyncio.wait_for(client.get_balance(), timeout=4.0)
         except Exception:
             curr_bal = None
-        if init_bal is not None and curr_bal is not None and (_safe_float(init_bal) - _safe_float(curr_bal)) > 0:
-            cost_num = round(_safe_float(init_bal) - _safe_float(curr_bal), 4)
+        if init_bal is not None and curr_bal is not None and (init_bal - curr_bal) > 0:
+            cost_num = float(init_bal - curr_bal)
             cost_str = f"${cost_num:.3f}"
         else:
             cost_num = float(active_price)
@@ -930,7 +877,6 @@ async def buy_single_number_process(
     asyncio.create_task(poll_sms(bot, chat_id, aid, phone, client))
 
     return True, cost_num
-
 
 @router.callback_query(F.data.startswith("refresh_"))
 async def cb_refresh_sms(callback: CallbackQuery):
@@ -986,7 +932,6 @@ async def cb_refresh_sms(callback: CallbackQuery):
         else:
             await callback.answer("Error checking status.", show_alert=True)
 
-
 @router.callback_query(F.data.startswith("single_cancel_"))
 async def cb_cancel_single(callback: CallbackQuery):
     touch_user_activity(callback.from_user.id)
@@ -1013,7 +958,6 @@ async def cb_cancel_single(callback: CallbackQuery):
         err = res.get("title", str(res)) if isinstance(res, dict) else str(res)
         await callback.answer(f"Error: {err}", show_alert=True)
 
-
 @router.message(F.text == "Bulk Buy Numbers")
 async def text_bulk_buy(message: Message, state: FSMContext):
     if not await is_allowed(message.from_user.id):
@@ -1028,7 +972,6 @@ async def text_bulk_buy(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_bulk_amount)
-
 
 @router.message(BotStates.waiting_for_bulk_amount)
 async def process_bulk_amount(message: Message, state: FSMContext):
@@ -1065,7 +1008,7 @@ async def process_bulk_amount(message: Message, state: FSMContext):
 
     delivered_count = 0
     total_cost = 0.0
-    for _ in range(amount):
+    for i in range(amount):
         success, item_cost = await buy_single_number_process(
             message.bot,
             message.from_user.id,
@@ -1093,7 +1036,6 @@ async def process_bulk_amount(message: Message, state: FSMContext):
             f"{EMOJI_WARN} <b>Order Finished:</b> Delivered <b>{delivered_count}/{amount}</b> numbers (Stock unavailable or limit reached: <b>{failed_count}</b> failed).{cost_line}",
             parse_mode="HTML",
         )
-
 
 @router.message(F.text == "Active Numbers")
 async def text_active_numbers(message: Message):
@@ -1130,7 +1072,6 @@ async def text_active_numbers(message: Message):
             reply_markup=kb.active_numbers_menu(activations),
             parse_mode="HTML",
         )
-
 
 @router.callback_query(F.data == "cancel_all_active")
 async def cb_cancel_all_active(callback: CallbackQuery):
@@ -1176,7 +1117,6 @@ async def cb_cancel_all_active(callback: CallbackQuery):
         parse_mode="HTML",
     )
 
-
 @router.callback_query(F.data.startswith("active_cancel_"))
 async def cb_active_cancel(callback: CallbackQuery):
     touch_user_activity(callback.from_user.id)
@@ -1205,7 +1145,6 @@ async def cb_active_cancel(callback: CallbackQuery):
     else:
         await callback.answer("Failed to cancel.", show_alert=True)
 
-
 @router.message(Command("admin"))
 async def cmd_admin(message: Message):
     if message.from_user.id != ADMIN_ID:
@@ -1216,8 +1155,7 @@ async def cmd_admin(message: Message):
         parse_mode="HTML",
     )
 
-
-@router.message(F.text == "Back to User Menu")
+@router.message(F.text.in_({"Back to User Menu", "⬅️ Back to User Menu"}))
 async def back_to_user_menu(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1227,8 +1165,7 @@ async def back_to_user_menu(message: Message):
         parse_mode="HTML",
     )
 
-
-@router.message(F.text == "Buy Config (Operator/Price)")
+@router.message(F.text.in_({"Buy Config (Operator/Price)", "⚙️ Buy Config (Operator/Price)"}))
 async def admin_buy_config(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1243,7 +1180,6 @@ async def admin_buy_config(message: Message):
     await message.answer(
         text, reply_markup=kb.admin_config_menu(current_op, current_price), parse_mode="HTML"
     )
-
 
 @router.callback_query(F.data.startswith("cfg_op_"))
 async def cb_config_quick_operator(callback: CallbackQuery):
@@ -1263,7 +1199,6 @@ async def cb_config_quick_operator(callback: CallbackQuery):
         text, reply_markup=kb.admin_config_menu(op, current_price), parse_mode="HTML"
     )
 
-
 @router.callback_query(F.data == "cfg_set_operator")
 async def cb_cfg_set_op_manual(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
@@ -1273,7 +1208,6 @@ async def cb_cfg_set_op_manual(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_operator)
-
 
 @router.message(BotStates.waiting_for_operator)
 async def process_manual_operator(message: Message, state: FSMContext):
@@ -1292,7 +1226,6 @@ async def process_manual_operator(message: Message, state: FSMContext):
         f"{EMOJI_TICK} Purchase operator updated to: <b>{text.upper()}</b>", parse_mode="HTML"
     )
 
-
 @router.callback_query(F.data == "cfg_set_price")
 async def cb_cfg_set_price(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
@@ -1302,7 +1235,6 @@ async def cb_cfg_set_price(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_max_price)
-
 
 @router.message(BotStates.waiting_for_max_price)
 async def process_manual_max_price(message: Message, state: FSMContext):
@@ -1315,7 +1247,7 @@ async def process_manual_max_price(message: Message, state: FSMContext):
             f"{EMOJI_WARN} <b>Max price update cancelled.</b>", parse_mode="HTML"
         )
     try:
-        val = _safe_float(text, -1.0)
+        val = float(text)
         if val <= 0:
             raise ValueError
     except Exception:
@@ -1329,7 +1261,6 @@ async def process_manual_max_price(message: Message, state: FSMContext):
         f"{EMOJI_TICK} Max purchase price set to: <b>${val:.3f}</b>", parse_mode="HTML"
     )
 
-
 @router.callback_query(F.data == "menu_admin_close")
 async def cb_admin_menu_close(callback: CallbackQuery, state: FSMContext):
     await state.clear()
@@ -1338,8 +1269,7 @@ async def cb_admin_menu_close(callback: CallbackQuery, state: FSMContext):
     except Exception:
         pass
 
-
-@router.message(F.text == "Manage Excluded Prefixes")
+@router.message(F.text.in_({"Manage Excluded Prefixes", "🚫 Manage Excluded Prefixes"}))
 async def admin_manage_prefixes(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1352,7 +1282,6 @@ async def admin_manage_prefixes(message: Message):
     )
     await message.answer(text, reply_markup=kb.prefix_manage_menu(), parse_mode="HTML")
 
-
 @router.callback_query(F.data == "pfx_view")
 async def cb_pfx_view(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -1364,7 +1293,6 @@ async def cb_pfx_view(callback: CallbackQuery):
     )
     await callback.answer()
 
-
 @router.callback_query(F.data == "pfx_add")
 async def cb_pfx_add(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
@@ -1374,7 +1302,6 @@ async def cb_pfx_add(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_add_prefix)
-
 
 @router.message(BotStates.waiting_for_add_prefix)
 async def process_add_prefix(message: Message, state: FSMContext):
@@ -1408,7 +1335,6 @@ async def process_add_prefix(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
 
-
 @router.callback_query(F.data == "pfx_clear_all")
 async def cb_pfx_clear_all(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -1418,7 +1344,6 @@ async def cb_pfx_clear_all(callback: CallbackQuery):
         f"{EMOJI_TICK} <b>All excluded prefixes have been cleared!</b>", parse_mode="HTML"
     )
     await callback.answer("Cleared all prefixes!")
-
 
 @router.callback_query(F.data == "pfx_remove")
 async def cb_pfx_remove(callback: CallbackQuery, state: FSMContext):
@@ -1432,7 +1357,6 @@ async def cb_pfx_remove(callback: CallbackQuery, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_remove_prefix)
-
 
 @router.message(BotStates.waiting_for_remove_prefix)
 async def process_remove_prefix(message: Message, state: FSMContext):
@@ -1473,7 +1397,6 @@ async def process_remove_prefix(message: Message, state: FSMContext):
 
     await message.answer("\n".join(reply_lines), parse_mode="HTML")
 
-
 # --- Tag-Safe HTML Chunker (Prevents Unclosed Start Tag Errors) ---
 def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
     chunks: list[str] = []
@@ -1502,33 +1425,16 @@ def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
         chunks.append(current)
     return chunks
 
-
-def _make_styled_inline_btn(text: str, callback_data: str, style: str) -> InlineKeyboardButton:
-    try:
-        return InlineKeyboardButton(text=text, callback_data=callback_data, style=style)
-    except TypeError:
-        return InlineKeyboardButton(text=text, callback_data=callback_data)
-
-
 # --- Clean & Readable 3-in-1 Combo Analytics Builder ---
 def analytics_action_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                _make_styled_inline_btn(
-                    "Refresh Analytics",
-                    callback_data="admin_refresh_analytics",
-                    style="success",
-                ),
-                _make_styled_inline_btn(
-                    "Clear Cache",
-                    callback_data="admin_clear_cache",
-                    style="primary",
-                ),
+                InlineKeyboardButton(text="Refresh Analytics", callback_data="admin_refresh_analytics"),
+                InlineKeyboardButton(text="Clear Cache", callback_data="admin_clear_cache"),
             ]
         ]
     )
-
 
 async def build_analytics_report() -> tuple[list[str], float]:
     t_start = time.perf_counter()
@@ -1571,8 +1477,11 @@ async def build_analytics_report() -> tuple[list[str], float]:
                 if isinstance(acts, list):
                     active_cnt = len(acts)
                     for a in acts:
-                        c = a.get("activationCost") or a.get("cost") or a.get("price")
-                        hold_amt += _safe_float(c, float(default_price))
+                        try:
+                            c = a.get("activationCost") or a.get("cost") or a.get("price")
+                            hold_amt += float(c) if c is not None else float(default_price)
+                        except Exception:
+                            hold_amt += float(default_price)
             return bal_str, active_cnt, hold_amt
 
         results = await asyncio.gather(
@@ -1622,10 +1531,9 @@ async def build_analytics_report() -> tuple[list[str], float]:
         f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n"
         f"{EMOJI_CLOCK} <code>{now_bd_str}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"{EMOJI_USER} <b>Total Users:</b> <code>{len(users)}</code> (🟢 Online: <b>{online_count}</b>)\n"
+        f"{EMOJI_USER} <b>Users:</b> <code>{len(users)}</code> (🟢 Online: <b>{online_count}</b>)\n"
         f"{EMOJI_BOX} <b>Active Numbers:</b> <code>{total_active_nums}</code> | <b>Hold:</b> <code>${total_hold_bal:.3f}</code>\n"
-        f"{EMOJI_CARD} <b>Today OTPs (BD):</b> <b>{total_today_otps}</b>\n"
-        f"{EMOJI_CARD} <b>Yesterday OTPs:</b> <b>{total_yest_otps}</b>\n"
+        f"{EMOJI_CARD} <b>Today OTP (BD):</b> <b>{total_today_otps}</b> | <b>Yesterday:</b> <b>{total_yest_otps}</b>\n"
         f"{EMOJI_TICK} <b>Lifetime:</b> <b>{total_bot_otps}/{total_bot_bought}</b> (<b>{overall_success_rate:.1f}%</b>)\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"{EMOJI_USER} <b>User Activity Breakdown:</b>"
@@ -1663,19 +1571,14 @@ async def build_analytics_report() -> tuple[list[str], float]:
                 pass
 
         full_name_clean = html.escape(str(u.get("full_name") or "User"))
-        raw_key = str(u.get("api_key") or "").strip()
-        api_display = f"<code>{html.escape(raw_key)}</code>" if raw_key else "<i>Not Set</i>"
         bal_display = "<code>N/A</code>" if user_bal_str == "N/A" else f"<b>{user_bal_str}</b>"
         hold_display = f"<code>${hold_amt:.3f}</code>" if user_bal_str != "N/A" else "<code>N/A</code>"
 
         user_block = (
             f"<b>{idx}. {full_name_clean}</b> ({uname}) • <b>{status_badge}</b>\n"
             f"   {EMOJI_ID} <b>ID:</b> <code>{uid}</code> | <b>Sub:</b> <code>{time_left_str}</code>\n"
-            f"   {EMOJI_KEY} <b>API Key:</b> {api_display}\n"
-            f"   {EMOJI_CARD} <b>Balance:</b> {bal_display} | <b>Active:</b> <b>{active_cnt}</b> (<b>Hold:</b> {hold_display})\n"
-            f"   {EMOJI_BOX} <b>Today OTP:</b> <b>{daily_otp}</b>\n"
-            f"   {EMOJI_BOX} <b>Yesterday OTP:</b> <b>{yest_otp}</b>\n"
-            f"   {EMOJI_CHART} <b>Total:</b> <b>{total_otps}/{total_purchased}</b> (<b>{user_success_rate:.1f}%</b>)\n"
+            f"   {EMOJI_CARD} <b>Bal:</b> {bal_display} | <b>Active:</b> <b>{active_cnt}</b> (<b>Hold:</b> {hold_display})\n"
+            f"   {EMOJI_BOX} <b>Today:</b> <b>{daily_otp}</b> | <b>Yesterday:</b> <b>{yest_otp}</b> | <b>Total:</b> <b>{total_otps}/{total_purchased}</b> (<b>{user_success_rate:.1f}%</b>)\n"
             f"   {EMOJI_CLOCK} <b>Last OTP:</b> <code>{last_otp_str}</code>"
         )
         blocks.append(user_block)
@@ -1685,8 +1588,7 @@ async def build_analytics_report() -> tuple[list[str], float]:
     logging.info(f"Analytics report generated in {elapsed:.2f}s for {len(users)} users")
     return split_html_chunks(blocks, max_len=3600), elapsed
 
-
-@router.message(F.text == "Users & Activity Analytics")
+@router.message(F.text.in_({"Users & Activity Analytics", "📊 Users & Activity Analytics"}))
 async def admin_combined_analytics(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1711,7 +1613,6 @@ async def admin_combined_analytics(message: Message):
             parse_mode="HTML",
         )
 
-
 @router.callback_query(F.data == "admin_refresh_analytics")
 async def cb_admin_refresh_analytics(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
@@ -1722,8 +1623,9 @@ async def cb_admin_refresh_analytics(callback: CallbackQuery):
         markup = analytics_action_keyboard()
         chat_id = callback.message.chat.id
         anchor_id = callback.message.message_id
-        msg_ids = ANALYTICS_MSG_GROUPS.pop(anchor_id, None) or [anchor_id]
+        msg_ids = ANALYTICS_MSG_GROUPS.get(anchor_id) or [anchor_id]
 
+        # Edit existing messages in-place instead of sending duplicate blocks
         for i in range(min(len(chunks), len(msg_ids))):
             is_last = i == len(chunks) - 1
             try:
@@ -1737,6 +1639,7 @@ async def cb_admin_refresh_analytics(callback: CallbackQuery):
             except Exception:
                 pass
 
+        # If report shrank, clean up extra old tail messages
         if len(msg_ids) > len(chunks):
             for extra_id in msg_ids[len(chunks) :]:
                 try:
@@ -1745,6 +1648,7 @@ async def cb_admin_refresh_analytics(callback: CallbackQuery):
                     pass
             ANALYTICS_MSG_GROUPS[msg_ids[len(chunks) - 1]] = msg_ids[: len(chunks)]
 
+        # If report grew beyond previous message count, append only the overflow
         elif len(chunks) > len(msg_ids):
             new_ids = list(msg_ids)
             for i in range(len(msg_ids), len(chunks)):
@@ -1757,11 +1661,8 @@ async def cb_admin_refresh_analytics(callback: CallbackQuery):
                 )
                 new_ids.append(extra_msg.message_id)
             ANALYTICS_MSG_GROUPS[new_ids[-1]] = new_ids
-        else:
-            ANALYTICS_MSG_GROUPS[msg_ids[-1]] = msg_ids
     except Exception as e:
         logging.warning(f"Analytics in-place refresh failed: {e}")
-
 
 @router.callback_query(F.data == "admin_clear_cache")
 async def cb_admin_clear_cache(callback: CallbackQuery):
@@ -1773,7 +1674,6 @@ async def cb_admin_clear_cache(callback: CallbackQuery):
         f"Cache cleared! ({u_count} users, {s_count} settings refreshed)",
         show_alert=True,
     )
-
 
 @router.message(F.text == "Clear Cache")
 @router.message(Command("clearcache"))
@@ -1787,8 +1687,7 @@ async def cmd_admin_clear_cache(message: Message):
         parse_mode="HTML",
     )
 
-
-@router.message(F.text == "Toggle Maintenance")
+@router.message(F.text.in_({"Toggle Maintenance", "⚙️ Toggle Maintenance", "⚙ Toggle Maintenance"}))
 async def admin_toggle_maint(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1805,8 +1704,7 @@ async def admin_toggle_maint(message: Message):
         parse_mode="HTML",
     )
 
-
-@router.message(F.text == "Ban / Unban User")
+@router.message(F.text.in_({"Ban / Unban User", "🚫 Ban / Unban User"}))
 async def admin_req_ban(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1815,7 +1713,6 @@ async def admin_req_ban(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_ban_id)
-
 
 @router.message(BotStates.waiting_for_ban_id)
 async def process_ban_id(message: Message, state: FSMContext):
@@ -1850,8 +1747,7 @@ async def process_ban_id(message: Message, state: FSMContext):
     )
     await state.clear()
 
-
-@router.message(F.text == "Unapprove / Revoke Access")
+@router.message(F.text.in_({"Unapprove / Revoke Access", "❌ Unapprove / Revoke Access"}))
 async def admin_revoke_access_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1860,7 +1756,6 @@ async def admin_revoke_access_req(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_unapprove_id)
-
 
 @router.message(BotStates.waiting_for_unapprove_id)
 async def process_unapprove_id(message: Message, state: FSMContext):
@@ -1898,8 +1793,7 @@ async def process_unapprove_id(message: Message, state: FSMContext):
             pass
     await state.clear()
 
-
-@router.message(F.text == "Extend User Subscription")
+@router.message(F.text.in_({"Extend User Subscription", "⏳ Extend User Subscription"}))
 async def admin_extend_user_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -1908,7 +1802,6 @@ async def admin_extend_user_req(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_extend_id)
-
 
 @router.message(BotStates.waiting_for_extend_id)
 async def process_extend_user_id(message: Message, state: FSMContext):
@@ -1940,7 +1833,6 @@ async def process_extend_user_id(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_extend_days)
-
 
 @router.message(BotStates.waiting_for_extend_days)
 async def process_extend_days(message: Message, state: FSMContext):
@@ -1990,8 +1882,7 @@ async def process_extend_days(message: Message, state: FSMContext):
                 f"{EMOJI_CROSS} <b>Failed to extend subscription.</b>", parse_mode="HTML"
             )
 
-
-@router.message(F.text == "Broadcast Message")
+@router.message(F.text.in_({"Broadcast Message", "📢 Broadcast Message"}))
 async def admin_req_broadcast(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
@@ -2000,7 +1891,6 @@ async def admin_req_broadcast(message: Message, state: FSMContext):
         parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_broadcast)
-
 
 @router.message(BotStates.waiting_for_broadcast)
 async def process_broadcast(message: Message, state: FSMContext):
@@ -2030,7 +1920,6 @@ async def process_broadcast(message: Message, state: FSMContext):
             f"{EMOJI_TICK} Broadcast sent to <b>{sent}</b> users.", parse_mode="HTML"
         )
         await state.clear()
-
 
 @router.callback_query(F.data == "noop")
 async def cb_noop(callback: CallbackQuery):
