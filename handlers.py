@@ -95,6 +95,18 @@ EMOJI_SIREN   = '<tg-emoji emoji-id="5395695537687123235">🚨</tg-emoji>'
 USER_CACHE = {}
 SETTINGS_CACHE = {}
 PROCESSING_AIDS = set()
+USER_LAST_ACTIVE: dict[int, float] = {}
+USER_LAST_OTP_TIME: dict[int, str] = {}
+ANALYTICS_MSG_GROUPS: dict[int, list[int]] = {}
+
+def touch_user_activity(user_id: int):
+    USER_LAST_ACTIVE[user_id] = time.time()
+
+def is_user_online(user_id: int, window_sec: int = 1200) -> bool:
+    last_ts = USER_LAST_ACTIVE.get(user_id)
+    if not last_ts:
+        return False
+    return (time.time() - last_ts) <= window_sec
 
 def clear_all_caches() -> tuple[int, int]:
     u_count = len(USER_CACHE)
@@ -154,7 +166,7 @@ def is_prefix_excluded(phone: str, prefixes: list) -> bool:
             return True
     return False
 
-# --- Bangladesh Timezone (UTC+6) Daily & Yesterday OTP Tracker ---
+# --- Bangladesh Timezone (UTC+6) Daily, Yesterday & Last OTP Tracker ---
 def get_bd_now() -> datetime:
     return datetime.now(BD_TZ)
 
@@ -166,30 +178,42 @@ def get_bd_date_keys() -> tuple[str, str]:
 
 async def record_bd_user_otp(user_id: int) -> int:
     """Records OTP strictly by Bangladesh Standard Time (resets 12:00 AM BD)."""
-    today_str, _ = get_bd_date_keys()
+    now_bd = get_bd_now()
+    today_str = now_bd.strftime("%Y-%m-%d")
+    last_time_str = now_bd.strftime("%I:%M %p BD")
+    USER_LAST_OTP_TIME[user_id] = last_time_str
+    touch_user_activity(user_id)
+
     key = f"bd_otp_{today_str}_{user_id}"
+    last_key = f"bd_last_otp_{user_id}"
     try:
         raw = await db.get_setting(key)
         curr = int(raw) if raw is not None else 0
     except Exception:
         curr = 0
     new_val = curr + 1
-    await db.set_setting(key, str(new_val))
+    await asyncio.gather(
+        db.set_setting(key, str(new_val)),
+        db.set_setting(last_key, last_time_str),
+        return_exceptions=True,
+    )
     try:
         await db.record_user_daily_otp(user_id)
     except Exception:
         pass
     return new_val
 
-async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int]:
-    """Returns (today_otps_bd, yesterday_otps_bd) strictly aligned to 12:00 AM BD."""
+async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int, str]:
+    """Returns (today_otps_bd, yesterday_otps_bd, last_otp_time_str)."""
     today_str, yesterday_str = get_bd_date_keys()
     today_key = f"bd_otp_{today_str}_{user_id}"
     yest_key = f"bd_otp_{yesterday_str}_{user_id}"
+    last_key = f"bd_last_otp_{user_id}"
     try:
-        t_raw, y_raw = await asyncio.gather(
+        t_raw, y_raw, l_raw = await asyncio.gather(
             db.get_setting(today_key),
             db.get_setting(yest_key),
+            db.get_setting(last_key),
             return_exceptions=True,
         )
         t_val = int(t_raw) if isinstance(t_raw, (str, int)) and str(t_raw).isdigit() else 0
@@ -200,9 +224,14 @@ async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int]:
                 t_val = int(fallback_val or 0)
             except Exception:
                 t_val = 0
-        return t_val, y_val
+
+        last_str = USER_LAST_OTP_TIME.get(user_id)
+        if not last_str and isinstance(l_raw, str) and l_raw.strip():
+            last_str = l_raw.strip()
+            USER_LAST_OTP_TIME[user_id] = last_str
+        return t_val, y_val, (last_str or "Never")
     except Exception:
-        return 0, 0
+        return 0, 0, "Never"
 
 async def auto_cancel_bad_number_worker(client: HeroSMSClient, aid: str, phone: str, user_id: int):
     await asyncio.sleep(125)
@@ -286,6 +315,7 @@ def format_tg_status(raw_status: any) -> tuple:
     return f"{EMOJI_WARN} {clean}", False
 
 async def is_allowed(user_id: int) -> bool:
+    touch_user_activity(user_id)
     if user_id == ADMIN_ID:
         return True
 
@@ -518,6 +548,7 @@ async def cmd_start(message: Message, state: FSMContext):
     async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
         await state.clear()
         uid = message.from_user.id
+        touch_user_activity(uid)
         uname = message.from_user.username
         fname = message.from_user.full_name
 
@@ -694,16 +725,17 @@ async def text_profile(message: Message):
             balance = await asyncio.wait_for(client.get_balance(), timeout=5.0)
         except Exception:
             balance = None
-        bal_str = f"<code>{balance:.4f} USD</code>" if balance is not None else "<code>Error</code>"
+        bal_str = f"<code>{balance:.4f} USD</code>" if balance is not None else "<code>N/A</code>"
         exp_str = user.get("expiry_date") or "Lifetime"
-        daily_otp, yest_otp = await get_bd_user_otp_stats(message.from_user.id)
+        daily_otp, yest_otp, last_otp = await get_bd_user_otp_stats(message.from_user.id)
         text = (
             f"{EMOJI_USER} <b>Account Profile</b>\n\n"
             f"{EMOJI_CARD} <b>Balance:</b> {bal_str}\n"
             f"{EMOJI_PLANE} <b>Subscription Expiry:</b> <code>{exp_str}</code>\n"
             f"{EMOJI_KEY} <b>API Key:</b> <code>{user['api_key'][:12]}...</code>\n"
             f"{EMOJI_BOX} <b>Total Purchased:</b> <b>{user.get('total_purchased', 0)}</b>\n"
-            f"{EMOJI_CHART} <b>Today OTPs (BD):</b> <b>{daily_otp}</b> | Yesterday: <b>{yest_otp}</b> | Lifetime: <b>{user.get('total_otps', 0)}</b>"
+            f"{EMOJI_CHART} <b>Today OTPs (BD):</b> <b>{daily_otp}</b> | Yesterday: <b>{yest_otp}</b> | Lifetime: <b>{user.get('total_otps', 0)}</b>\n"
+            f"{EMOJI_CLOCK} <b>Last OTP:</b> <code>{last_otp}</code>"
         )
         await message.answer(text, reply_markup=kb.profile_menu(), parse_mode="HTML")
 
@@ -758,6 +790,7 @@ async def buy_single_number_process(
     client: HeroSMSClient,
 ) -> tuple[bool, float]:
     """Returns (success: bool, cost_amount: float)."""
+    touch_user_activity(user_id)
     active_op, active_price, excluded_prefixes = await asyncio.gather(
         get_active_operator(),
         get_active_max_price(),
@@ -847,6 +880,7 @@ async def buy_single_number_process(
 
 @router.callback_query(F.data.startswith("refresh_"))
 async def cb_refresh_sms(callback: CallbackQuery):
+    touch_user_activity(callback.from_user.id)
     aid = callback.data[len("refresh_"):]
     user = await get_cached_user(callback.from_user.id)
     if not user or not user.get("api_key"):
@@ -900,6 +934,7 @@ async def cb_refresh_sms(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("single_cancel_"))
 async def cb_cancel_single(callback: CallbackQuery):
+    touch_user_activity(callback.from_user.id)
     aid = callback.data[len("single_cancel_"):]
     user = await get_cached_user(callback.from_user.id)
     if not user or not user.get("api_key"):
@@ -1084,6 +1119,7 @@ async def cb_cancel_all_active(callback: CallbackQuery):
 
 @router.callback_query(F.data.startswith("active_cancel_"))
 async def cb_active_cancel(callback: CallbackQuery):
+    touch_user_activity(callback.from_user.id)
     aid = callback.data[len("active_cancel_"):]
     user = await get_cached_user(callback.from_user.id)
     client = HeroSMSClient(user["api_key"])
@@ -1366,7 +1402,7 @@ def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
     chunks: list[str] = []
     current = ""
     for block in blocks:
-        candidate = f"{current}\n{block}" if current else block
+        candidate = f"{current}\n\n{block}" if current else block
         if len(candidate) <= max_len:
             current = candidate
         else:
@@ -1375,7 +1411,6 @@ def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
             if len(block) <= max_len:
                 current = block
             else:
-                # Split oversized single block along line boundaries
                 sub_current = ""
                 for line in block.split("\n"):
                     sub_cand = f"{sub_current}\n{line}" if sub_current else line
@@ -1390,7 +1425,7 @@ def split_html_chunks(blocks: list[str], max_len: int = 3600) -> list[str]:
         chunks.append(current)
     return chunks
 
-# --- Ultra-Fast Fault-Tolerant 3-in-1 Combo Analytics Builder ---
+# --- Clean & Readable 3-in-1 Combo Analytics Builder ---
 def analytics_action_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -1416,33 +1451,55 @@ async def build_analytics_report() -> tuple[list[str], float]:
         elapsed = time.perf_counter() - t_start
         return [f"{EMOJI_WARN} <b>No approved users found.</b>"], elapsed
 
+    default_price = await get_active_max_price()
+
     async def fetch_user_metrics(u: dict):
         uid = u["user_id"]
         api_key = u.get("api_key")
 
-        async def get_bal_safe() -> str:
+        async def get_wallet_and_active() -> tuple[str, int, float]:
             if not api_key:
-                return "N/A"
-            try:
-                client = HeroSMSClient(api_key)
-                bal = await asyncio.wait_for(client.get_balance(), timeout=2.5)
-                if bal is not None:
-                    return f"${float(bal):.3f}"
-                return "N/A"
-            except Exception:
-                return "N/A"
+                return "N/A", 0, 0.0
+            client = HeroSMSClient(api_key)
+            bal_task = asyncio.wait_for(client.get_balance(), timeout=2.5)
+            act_task = asyncio.wait_for(client.get_active_activations(), timeout=2.5)
+            bal_res, act_res = await asyncio.gather(bal_task, act_task, return_exceptions=True)
+
+            if isinstance(bal_res, (int, float)):
+                bal_str = f"${float(bal_res):.3f}"
+            else:
+                bal_str = "N/A"
+
+            active_cnt = 0
+            hold_amt = 0.0
+            if isinstance(act_res, dict) and act_res.get("status") == "success":
+                acts = act_res.get("data") or []
+                if isinstance(acts, list):
+                    active_cnt = len(acts)
+                    for a in acts:
+                        try:
+                            c = a.get("activationCost") or a.get("cost") or a.get("price")
+                            hold_amt += float(c) if c is not None else float(default_price)
+                        except Exception:
+                            hold_amt += float(default_price)
+            return bal_str, active_cnt, hold_amt
 
         results = await asyncio.gather(
-            get_bal_safe(),
+            get_wallet_and_active(),
             get_bd_user_otp_stats(uid),
             return_exceptions=True,
         )
-        bal_str = results[0] if isinstance(results[0], str) else "N/A"
-        if isinstance(results[1], tuple) and len(results[1]) == 2:
-            today_otp, yest_otp = results[1]
+        if isinstance(results[0], tuple) and len(results[0]) == 3:
+            bal_str, active_cnt, hold_amt = results[0]
         else:
-            today_otp, yest_otp = 0, 0
-        return bal_str, today_otp, yest_otp
+            bal_str, active_cnt, hold_amt = "N/A", 0, 0.0
+
+        if isinstance(results[1], tuple) and len(results[1]) == 3:
+            today_otp, yest_otp, last_otp_str = results[1]
+        else:
+            today_otp, yest_otp, last_otp_str = 0, 0, "Never"
+
+        return bal_str, active_cnt, hold_amt, today_otp, yest_otp, last_otp_str
 
     metrics_raw = await asyncio.gather(
         *[fetch_user_metrics(u) for u in users],
@@ -1451,15 +1508,18 @@ async def build_analytics_report() -> tuple[list[str], float]:
 
     metrics_list = []
     for item in metrics_raw:
-        if isinstance(item, tuple) and len(item) == 3:
+        if isinstance(item, tuple) and len(item) == 6:
             metrics_list.append(item)
         else:
-            metrics_list.append(("N/A", 0, 0))
+            metrics_list.append(("N/A", 0, 0.0, 0, 0, "Never"))
 
     total_bot_bought = sum(int(u.get("total_purchased") or 0) for u in users)
     total_bot_otps = sum(int(u.get("total_otps") or 0) for u in users)
-    total_today_otps = sum(m[1] for m in metrics_list)
-    total_yest_otps = sum(m[2] for m in metrics_list)
+    total_today_otps = sum(m[3] for m in metrics_list)
+    total_yest_otps = sum(m[4] for m in metrics_list)
+    total_active_nums = sum(m[1] for m in metrics_list)
+    total_hold_bal = sum(m[2] for m in metrics_list)
+    online_count = sum(1 for u in users if is_user_online(u["user_id"]))
     overall_success_rate = (
         (total_bot_otps / total_bot_bought * 100) if total_bot_bought > 0 else 0.0
     )
@@ -1468,28 +1528,32 @@ async def build_analytics_report() -> tuple[list[str], float]:
     now_bd_str = get_bd_now().strftime("%d %b %Y, %I:%M %p BD")
 
     header_block = (
-        f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n\n"
-        f"{EMOJI_CLOCK} <b>BD Time:</b> <code>{now_bd_str}</code>\n"
-        f"{EMOJI_USER} <b>Approved Users:</b> <code>{len(users)}</code>\n"
-        f"{EMOJI_BOX} <b>Total Bought (Lifetime):</b> <code>{total_bot_bought}</code>\n"
-        f"{EMOJI_CARD} <b>Today OTPs (BD):</b> <code>{total_today_otps}</code> | <b>Yesterday OTPs:</b> <code>{total_yest_otps}</code>\n"
-        f"{EMOJI_CARD} <b>Total OTPs (Lifetime):</b> <code>{total_bot_otps}</code>\n"
-        f"{EMOJI_TICK} <b>Overall Success Rate:</b> <b>{overall_success_rate:.1f}%</b>\n\n"
-        f"───────────────────\n"
-        f"{EMOJI_USER} <b>Per-User Detailed Breakdown:</b>"
+        f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n"
+        f"{EMOJI_CLOCK} <code>{now_bd_str}</code>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"{EMOJI_USER} <b>Users:</b> <code>{len(users)}</code> (🟢 Online: <b>{online_count}</b>)\n"
+        f"{EMOJI_BOX} <b>Active Numbers:</b> <code>{total_active_nums}</code> | <b>Hold:</b> <code>${total_hold_bal:.3f}</code>\n"
+        f"{EMOJI_CARD} <b>Today OTP (BD):</b> <b>{total_today_otps}</b> | <b>Yesterday:</b> <b>{total_yest_otps}</b>\n"
+        f"{EMOJI_TICK} <b>Lifetime:</b> <b>{total_bot_otps}/{total_bot_bought}</b> (<b>{overall_success_rate:.1f}%</b>)\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"{EMOJI_USER} <b>User Activity Breakdown:</b>"
     )
 
     blocks = [header_block]
 
-    for idx, (u, (user_bal_str, daily_otp, yest_otp)) in enumerate(
-        zip(users, metrics_list), 1
-    ):
+    for idx, (
+        u,
+        (user_bal_str, active_cnt, hold_amt, daily_otp, yest_otp, last_otp_str),
+    ) in enumerate(zip(users, metrics_list), 1):
+        uid = u["user_id"]
         uname = f"@{u['username']}" if u.get("username") else "No Username"
         total_purchased = int(u.get("total_purchased") or 0)
         total_otps = int(u.get("total_otps") or 0)
         user_success_rate = (
             (total_otps / total_purchased * 100) if total_purchased > 0 else 0.0
         )
+
+        status_badge = "🟢 Online" if is_user_online(uid) else "⚪ Offline"
 
         exp = u.get("expiry_date")
         time_left_str = "Lifetime"
@@ -1507,26 +1571,20 @@ async def build_analytics_report() -> tuple[list[str], float]:
                 pass
 
         full_name_clean = html.escape(str(u.get("full_name") or "User"))
-        api_preview = (
-            f"<code>{u['api_key'][:8]}...</code>" if u.get("api_key") else "<i>Not Set</i>"
-        )
-        bal_display = (
-            "<code>N/A</code>"
-            if user_bal_str == "N/A"
-            else f"<b>{user_bal_str}</b>"
-        )
+        bal_display = "<code>N/A</code>" if user_bal_str == "N/A" else f"<b>{user_bal_str}</b>"
+        hold_display = f"<code>${hold_amt:.3f}</code>" if user_bal_str != "N/A" else "<code>N/A</code>"
 
         user_block = (
-            f"<b>{idx}. {full_name_clean}</b> ({uname})\n"
-            f" ├ {EMOJI_ID} <b>ID:</b> <code>{u['user_id']}</code> | <b>Bal:</b> {bal_display}\n"
-            f" ├ {EMOJI_KEY} <b>Key:</b> {api_preview} | <b>Sub:</b> <code>{time_left_str}</code>\n"
-            f" ├ {EMOJI_BOX} <b>Bought:</b> <b>{total_purchased}</b> | <b>Today (BD):</b> <b>{daily_otp}</b> | <b>Yesterday:</b> <b>{yest_otp}</b>\n"
-            f" └ {EMOJI_CHART} <b>Total OTP:</b> <b>{total_otps}</b> (<b>Success:</b> <b>{user_success_rate:.1f}%</b>)"
+            f"<b>{idx}. {full_name_clean}</b> ({uname}) • <b>{status_badge}</b>\n"
+            f"   {EMOJI_ID} <b>ID:</b> <code>{uid}</code> | <b>Sub:</b> <code>{time_left_str}</code>\n"
+            f"   {EMOJI_CARD} <b>Bal:</b> {bal_display} | <b>Active:</b> <b>{active_cnt}</b> (<b>Hold:</b> {hold_display})\n"
+            f"   {EMOJI_BOX} <b>Today:</b> <b>{daily_otp}</b> | <b>Yesterday:</b> <b>{yest_otp}</b> | <b>Total:</b> <b>{total_otps}/{total_purchased}</b> (<b>{user_success_rate:.1f}%</b>)\n"
+            f"   {EMOJI_CLOCK} <b>Last OTP:</b> <code>{last_otp_str}</code>"
         )
         blocks.append(user_block)
 
     elapsed = time.perf_counter() - t_start
-    blocks.append(f"{EMOJI_CLOCK} <i>Generated in {elapsed:.2f}s (Concurrent & Fault-Tolerant)</i>")
+    blocks.append(f"{EMOJI_CLOCK} <i>Updated in {elapsed:.2f}s</i>")
     logging.info(f"Analytics report generated in {elapsed:.2f}s for {len(users)} users")
     return split_html_chunks(blocks, max_len=3600), elapsed
 
@@ -1538,12 +1596,16 @@ async def admin_combined_analytics(message: Message):
         async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
             chunks, _ = await build_analytics_report()
             markup = analytics_action_keyboard()
+            sent_ids: list[int] = []
             for i, chunk in enumerate(chunks):
-                await message.answer(
+                sent_msg = await message.answer(
                     chunk,
                     reply_markup=markup if i == len(chunks) - 1 else None,
                     parse_mode="HTML",
                 )
+                sent_ids.append(sent_msg.message_id)
+            if sent_ids:
+                ANALYTICS_MSG_GROUPS[sent_ids[-1]] = sent_ids
     except Exception as e:
         logging.error(f"Analytics handler failed: {e}")
         await message.answer(
@@ -1555,23 +1617,52 @@ async def admin_combined_analytics(message: Message):
 async def cb_admin_refresh_analytics(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         return await callback.answer("Unauthorized", show_alert=True)
-    await callback.answer("Refreshing analytics...")
+    await callback.answer("Refreshing in place...")
     try:
         chunks, _ = await build_analytics_report()
         markup = analytics_action_keyboard()
-        await callback.message.edit_text(
-            chunks[0],
-            reply_markup=markup if len(chunks) == 1 else None,
-            parse_mode="HTML",
-        )
-        for i, chunk in enumerate(chunks[1:], 1):
-            await callback.message.answer(
-                chunk,
-                reply_markup=markup if i == len(chunks) - 1 else None,
-                parse_mode="HTML",
-            )
+        chat_id = callback.message.chat.id
+        anchor_id = callback.message.message_id
+        msg_ids = ANALYTICS_MSG_GROUPS.get(anchor_id) or [anchor_id]
+
+        # Edit existing messages in-place instead of sending duplicate blocks
+        for i in range(min(len(chunks), len(msg_ids))):
+            is_last = i == len(chunks) - 1
+            try:
+                await callback.bot.edit_message_text(
+                    text=chunks[i],
+                    chat_id=chat_id,
+                    message_id=msg_ids[i],
+                    reply_markup=markup if is_last else None,
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
+
+        # If report shrank, clean up extra old tail messages
+        if len(msg_ids) > len(chunks):
+            for extra_id in msg_ids[len(chunks) :]:
+                try:
+                    await callback.bot.delete_message(chat_id=chat_id, message_id=extra_id)
+                except Exception:
+                    pass
+            ANALYTICS_MSG_GROUPS[msg_ids[len(chunks) - 1]] = msg_ids[: len(chunks)]
+
+        # If report grew beyond previous message count, append only the overflow
+        elif len(chunks) > len(msg_ids):
+            new_ids = list(msg_ids)
+            for i in range(len(msg_ids), len(chunks)):
+                is_last = i == len(chunks) - 1
+                extra_msg = await callback.bot.send_message(
+                    chat_id=chat_id,
+                    text=chunks[i],
+                    reply_markup=markup if is_last else None,
+                    parse_mode="HTML",
+                )
+                new_ids.append(extra_msg.message_id)
+            ANALYTICS_MSG_GROUPS[new_ids[-1]] = new_ids
     except Exception as e:
-        logging.warning(f"Analytics refresh edit skipped: {e}")
+        logging.warning(f"Analytics in-place refresh failed: {e}")
 
 @router.callback_query(F.data == "admin_clear_cache")
 async def cb_admin_clear_cache(callback: CallbackQuery):
