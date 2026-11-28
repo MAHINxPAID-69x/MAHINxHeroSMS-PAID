@@ -4,11 +4,17 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardRemove,
+)
 from aiogram.utils.chat_action import ChatActionSender
 from aiohttp import web
 from api_client import HeroSMSClient, check_telegram_numbers
@@ -33,6 +39,9 @@ TG_SERVICE = "tg"
 # Live Monitoring Telegram Group ID
 OTP_LOG_GROUP_ID = -1004477485295
 
+# Bangladesh Standard Time (UTC+6)
+BD_TZ = timezone(timedelta(hours=6))
+
 # Defaults
 DEFAULT_MAX_PRICE = 0.145
 DEFAULT_OPERATOR = "any"
@@ -52,29 +61,34 @@ MENU_BUTTONS = [
     "⏳ Extend User Subscription",
     "⚙️ Toggle Maintenance",
     "⚙ Toggle Maintenance",
-    "⬅️ Back to User Menu"
+    "⬅️ Back to User Menu",
 ]
 
-# --- Verified Custom Premium Emojis ---
-EMOJI_USER    = '<tg-emoji emoji-id="5397693616602755866">👤</tg-emoji>'
+# --- Verified Custom Premium Emojis (Updated Checker & UI Set) ---
+EMOJI_USER    = '<tg-emoji emoji-id="6271387924223234127">👤</tg-emoji>'
 EMOJI_ID      = '<tg-emoji emoji-id="5289967908309442996">🆔</tg-emoji>'
 EMOJI_FLAG    = '<tg-emoji emoji-id="5294010206974397371">🇨🇴</tg-emoji>'
 EMOJI_CLOCK   = '<tg-emoji emoji-id="5215394081911351762">⏰</tg-emoji>'
-EMOJI_CHART   = '<tg-emoji emoji-id="5231200819986047254">📊</tg-emoji>'
-EMOJI_TICK    = '<tg-emoji emoji-id="6087154735125630953">✅</tg-emoji>'
-EMOJI_CROSS   = '<tg-emoji emoji-id="5321012601939838274">❌</tg-emoji>'
-EMOJI_WARN    = '<tg-emoji emoji-id="5420323339723881652">⚠️</tg-emoji>'
-EMOJI_CARD    = '<tg-emoji emoji-id="5206330150433595241">💳</tg-emoji>'
-EMOJI_BOX     = '<tg-emoji emoji-id="5298809897352193254">📦</tg-emoji>'
-EMOJI_KEY     = '<tg-emoji emoji-id="5193070340850327783">🔑</tg-emoji>'
+EMOJI_CHART   = '<tg-emoji emoji-id="6097979946792130160">📊</tg-emoji>'
+EMOJI_TICK    = '<tg-emoji emoji-id="6283084125192590161">✅</tg-emoji>'
+EMOJI_CROSS   = '<tg-emoji emoji-id="6100304499056844996">❌</tg-emoji>'
+EMOJI_WARN    = '<tg-emoji emoji-id="6098337704682984714">⚠️</tg-emoji>'
+EMOJI_CARD    = '<tg-emoji emoji-id="6129870117619634982">💳</tg-emoji>'
+EMOJI_BOX     = '<tg-emoji emoji-id="6257812301399725616">📦</tg-emoji>'
+EMOJI_KEY     = '<tg-emoji emoji-id="6176966310920983412">🔑</tg-emoji>'
 EMOJI_LOCK    = '<tg-emoji emoji-id="6334379984760604198">🔒</tg-emoji>'
-EMOJI_BAN     = '<tg-emoji emoji-id="5280803324273115630">🚫</tg-emoji>'
-EMOJI_PLANE   = '<tg-emoji emoji-id="5411563083908797492">🛫</tg-emoji>'
-EMOJI_SIREN   = '<tg-emoji emoji-id="5395695537687123235">🚨</tg-emoji>'
+EMOJI_BAN     = '<tg-emoji emoji-id="6100388225149310843">🚫</tg-emoji>'
+EMOJI_PLANE   = '<tg-emoji emoji-id="6165465711352223465">🛫</tg-emoji>'
+EMOJI_SIREN   = '<tg-emoji emoji-id="6257780484281997093">🚨</tg-emoji>'
 
-# --- In-Memory Speed Cache ---
+# --- In-Memory Speed Cache & Concurrency Guards ---
 USER_CACHE = {}
 SETTINGS_CACHE = {}
+PROCESSING_AIDS = set()
+
+def clear_all_caches():
+    USER_CACHE.clear()
+    SETTINGS_CACHE.clear()
 
 async def get_cached_user(user_id: int):
     if user_id in USER_CACHE:
@@ -107,55 +121,106 @@ async def get_active_max_price() -> float:
     val = await get_cached_setting("buy_max_price", str(DEFAULT_MAX_PRICE))
     try:
         return float(val)
-    except:
+    except Exception:
         return DEFAULT_MAX_PRICE
 
 async def get_active_prefixes() -> list:
     val = await get_cached_setting("buy_excluded_prefixes", json.dumps(DEFAULT_PREFIXES))
     try:
         return json.loads(val)
-    except:
+    except Exception:
         return DEFAULT_PREFIXES
 
 def is_prefix_excluded(phone: str, prefixes: list) -> bool:
     if not phone:
         return False
-    clean_p = re.sub(r'[^\d]', '', str(phone))
+    clean_p = re.sub(r"[^\d]", "", str(phone))
     for pref in prefixes:
-        clean_pref = re.sub(r'[^\d]', '', str(pref))
+        clean_pref = re.sub(r"[^\d]", "", str(pref))
         if clean_pref and clean_p.startswith(clean_pref):
             return True
     return False
+
+# --- Bangladesh Timezone (UTC+6) Daily & Yesterday OTP Tracker ---
+def get_bd_now() -> datetime:
+    return datetime.now(BD_TZ)
+
+def get_bd_date_keys() -> tuple[str, str]:
+    now_bd = get_bd_now()
+    today_str = now_bd.strftime("%Y-%m-%d")
+    yesterday_str = (now_bd - timedelta(days=1)).strftime("%Y-%m-%d")
+    return today_str, yesterday_str
+
+async def record_bd_user_otp(user_id: int) -> int:
+    """Records OTP strictly by Bangladesh Standard Time (resets 12:00 AM BD)."""
+    today_str, _ = get_bd_date_keys()
+    key = f"bd_otp_{today_str}_{user_id}"
+    try:
+        raw = await db.get_setting(key)
+        curr = int(raw) if raw is not None else 0
+    except Exception:
+        curr = 0
+    new_val = curr + 1
+    await db.set_setting(key, str(new_val))
+    try:
+        await db.record_user_daily_otp(user_id)
+    except Exception:
+        pass
+    return new_val
+
+async def get_bd_user_otp_stats(user_id: int) -> tuple[int, int]:
+    """Returns (today_otps_bd, yesterday_otps_bd) strictly aligned to 12:00 AM BD."""
+    today_str, yesterday_str = get_bd_date_keys()
+    today_key = f"bd_otp_{today_str}_{user_id}"
+    yest_key = f"bd_otp_{yesterday_str}_{user_id}"
+    try:
+        t_raw, y_raw = await asyncio.gather(
+            db.get_setting(today_key),
+            db.get_setting(yest_key),
+        )
+        t_val = int(t_raw) if t_raw is not None else 0
+        y_val = int(y_raw) if y_raw is not None else 0
+        # Fallback if BD key has not recorded yet today
+        if t_val == 0 and t_raw is None:
+            try:
+                t_val = int(await db.get_user_daily_otp(user_id) or 0)
+            except Exception:
+                t_val = 0
+        return t_val, y_val
+    except Exception:
+        return 0, 0
 
 async def auto_cancel_bad_number_worker(client: HeroSMSClient, aid: str, phone: str, user_id: int):
     await asyncio.sleep(125)
     try:
         r = await client.set_status(aid, 8)
-        if (isinstance(r, str) and ("CANCEL" in r)) or (isinstance(r, dict) and r.get("status") == "success"):
+        if (isinstance(r, str) and ("CANCEL" in r)) or (
+            isinstance(r, dict) and r.get("status") == "success"
+        ):
             await db.delete_activation(aid)
     except Exception as e:
         logging.warning(f"Auto-cancel worker error for {aid}: {e}")
 
 async def forward_to_log_group(bot, user_id: int, phone: str, aid: str, code: str):
     clean_p = str(phone).lstrip("+").strip()
-    now_utc_str = datetime.now(timezone.utc).strftime("%I:%M:%S %p UTC")
-    
-    daily_count = await db.record_user_daily_otp(user_id)
+    now_bd_str = get_bd_now().strftime("%I:%M:%S %p BD")
+
+    daily_count = await record_bd_user_otp(user_id)
     user = await get_cached_user(user_id)
-    
+
     if user:
         name_str = html.escape(str(user.get("full_name") or "User"))
         user_mention = f"@{user['username']}" if user.get("username") else "No Username"
         user_label = f"<b>{name_str}</b> ({user_mention})"
     else:
         user_label = "<b>User</b>"
-    
+
     group_msg = (
         f"{EMOJI_USER} <b>User:</b> {user_label}\n"
         f"{EMOJI_ID} <b>User ID:</b> <code>{user_id}</code>\n\n"
         f"{EMOJI_FLAG} <b>Number:</b> <code>+{clean_p}</code>\n"
         f"{EMOJI_CARD} <b>Activation ID:</b> <code>{aid}</code>\n\n"
-        f"{EMOJI_CLOCK} <b>Time:</b> {now_utc_str}\n"
+        f"{EMOJI_CLOCK} <b>Time:</b> {now_bd_str}\n"
         f"{EMOJI_CHART} <b>Today OTPs:</b> <b>{daily_count}</b>"
     )
     try:
@@ -163,45 +228,53 @@ async def forward_to_log_group(bot, user_id: int, phone: str, aid: str, code: st
             OTP_LOG_GROUP_ID,
             group_msg,
             reply_markup=kb.otp_copy_menu(code),
-            parse_mode="HTML"
+            parse_mode="HTML",
         )
     except Exception as e:
         logging.error(f"Failed to post in OTP log group {OTP_LOG_GROUP_ID}: {e}")
 
 def format_tg_status(raw_status: any) -> tuple:
     if raw_status is None:
-        return f'{EMOJI_WARN} Check Failed', False
+        return f"{EMOJI_WARN} Check Failed", False
 
     if isinstance(raw_status, bool):
         st = "occupied" if raw_status is True else "unoccupied"
     elif isinstance(raw_status, dict):
-        st = str(raw_status.get("status") or raw_status.get("result") or raw_status.get("msg") or "").strip().lower()
+        st = str(
+            raw_status.get("status")
+            or raw_status.get("result")
+            or raw_status.get("msg")
+            or ""
+        ).strip().lower()
     else:
         st = str(raw_status).strip().lower()
 
     if "api_error" in st or "check_failed" in st or not st:
-        return f'{EMOJI_WARN} Check Failed', False
+        return f"{EMOJI_WARN} Check Failed", False
 
-    fresh_signals = ["unoccupied", "not_registered", "unregistered", "free", "fresh", "available", "false", "0"]
+    fresh_signals = [
+        "unoccupied", "not_registered", "unregistered",
+        "free", "fresh", "available", "false", "0"
+    ]
     if any(w in st for w in fresh_signals):
         if "banned" in st and not any(neg in st for neg in ["not", "un", "no", "non", "false"]):
-            return f'{EMOJI_BAN} Banned', False
-        return f'{EMOJI_TICK} Fresh', True
+            return f"{EMOJI_BAN} Banned", False
+        return f"{EMOJI_TICK} Fresh", True
 
     if any(w in st for w in ["flood", "locked", "lock", "wait", "restricted", "2fa"]):
-        return f'{EMOJI_LOCK} Locked', False
+        return f"{EMOJI_LOCK} Locked", False
     if any(w in st for w in ["occupied", "registered", "taken", "used", "true", "1"]):
-        return f'{EMOJI_CROSS} Registered', False
+        return f"{EMOJI_CROSS} Registered", False
     if "banned" in st or "ban" in st:
-        return f'{EMOJI_BAN} Banned', False
+        return f"{EMOJI_BAN} Banned", False
 
-    clean = re.sub(r'phone_number_', '', st, flags=re.IGNORECASE).replace('_', ' ').strip().title()
-    return f'{EMOJI_WARN} {clean}', False
+    clean = re.sub(r"phone_number_", "", st, flags=re.IGNORECASE).replace("_", " ").strip().title()
+    return f"{EMOJI_WARN} {clean}", False
 
 async def is_allowed(user_id: int) -> bool:
     if user_id == ADMIN_ID:
         return True
-    
+
     user = await get_cached_user(user_id)
     if not user or user.get("is_banned") or not user.get("is_approved"):
         return False
@@ -217,8 +290,8 @@ async def is_allowed(user_id: int) -> bool:
                 if bot:
                     await bot.send_message(
                         user_id,
-                        f'{EMOJI_WARN} <b>Your Subscription Has Expired!</b>\n\nPlease contact Admin to renew your access.',
-                        parse_mode="HTML"
+                        f"{EMOJI_WARN} <b>Your Subscription Has Expired!</b>\n\nPlease contact Admin to renew your access.",
+                        parse_mode="HTML",
                     )
                 return False
         except Exception:
@@ -229,15 +302,26 @@ async def is_allowed(user_id: int) -> bool:
         return False
     return True
 
-async def background_check_and_update(bot, chat_id: int, message_id: int, aid: str, phone: str, cost_str: str, client: HeroSMSClient, user_id: int):
+async def background_check_and_update(
+    bot,
+    chat_id: int,
+    message_id: int,
+    aid: str,
+    phone: str,
+    cost_str: str,
+    client: HeroSMSClient,
+    user_id: int,
+):
     try:
-        check_res = await asyncio.wait_for(check_telegram_numbers([phone]), timeout=15.0)
+        check_res = await asyncio.wait_for(check_telegram_numbers([phone]), timeout=12.0)
         badge = "Fresh"
         is_fresh = True
         status_emoji = EMOJI_TICK
 
         if isinstance(check_res, dict):
-            badge, is_fresh = format_tg_status(check_res.get(f"+{phone}") or check_res.get(phone))
+            badge, is_fresh = format_tg_status(
+                check_res.get(f"+{phone}") or check_res.get(phone)
+            )
             if is_fresh:
                 status_emoji = EMOJI_TICK
             elif any(x in badge for x in ["Banned", "Ban"]):
@@ -248,6 +332,11 @@ async def background_check_and_update(bot, chat_id: int, message_id: int, aid: s
                 status_emoji = EMOJI_LOCK
             else:
                 status_emoji = EMOJI_WARN
+
+        # Skip editing if OTP already arrived and activation was deleted
+        row = await db.get_activation(aid)
+        if not row:
+            return
 
         card_text = (
             f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code> {status_emoji}\n"
@@ -260,7 +349,7 @@ async def background_check_and_update(bot, chat_id: int, message_id: int, aid: s
                 chat_id=chat_id,
                 message_id=message_id,
                 reply_markup=kb.number_action_menu(aid),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
         except Exception:
             pass
@@ -269,6 +358,75 @@ async def background_check_and_update(bot, chat_id: int, message_id: int, aid: s
             asyncio.create_task(auto_cancel_bad_number_worker(client, aid, phone, user_id))
     except Exception as e:
         logging.warning(f"Background check error for {phone}: {e}")
+
+async def finalize_otp_delivery(
+    bot,
+    aid: str,
+    user_id: int,
+    phone: str,
+    msg_id: int,
+    cost_str: str,
+    code: str,
+    client: HeroSMSClient = None,
+):
+    """Atomic helper so webhook and 20-min polling never double-deliver the same OTP."""
+    if aid in PROCESSING_AIDS:
+        return False
+    PROCESSING_AIDS.add(aid)
+    try:
+        row = await db.get_activation(aid)
+        if not row:
+            return False
+
+        await db.delete_activation(aid)
+
+        rate_line = f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n" if cost_str else ""
+        text = (
+            f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code>\n"
+            f"{rate_line}"
+            f"{EMOJI_CARD} <b>OTP:</b> <b>{code}</b>"
+        )
+        if bot:
+            if msg_id:
+                try:
+                    await bot.edit_message_text(
+                        text=text,
+                        chat_id=user_id,
+                        message_id=msg_id,
+                        reply_markup=kb.otp_copy_menu(code),
+                        parse_mode="HTML",
+                    )
+                except Exception:
+                    await bot.send_message(
+                        user_id,
+                        text,
+                        reply_markup=kb.otp_copy_menu(code),
+                        parse_mode="HTML",
+                    )
+            else:
+                await bot.send_message(
+                    user_id,
+                    text,
+                    reply_markup=kb.otp_copy_menu(code),
+                    parse_mode="HTML",
+                )
+
+        await db.increment_user_stats(user_id, otps=1)
+        if bot:
+            await forward_to_log_group(bot, user_id, phone, aid, code)
+
+        if client is None:
+            user = await get_cached_user(user_id)
+            if user and user.get("api_key"):
+                client = HeroSMSClient(user["api_key"])
+        if client:
+            try:
+                await client.set_status(aid, 6)
+            except Exception:
+                pass
+        return True
+    finally:
+        PROCESSING_AIDS.discard(aid)
 
 async def handle_herosms_webhook(request):
     data = {}
@@ -291,90 +449,51 @@ async def handle_herosms_webhook(request):
         return web.Response(text="Missing parameters", status=400)
 
     if (action == "STATUS_OK" or "STATUS_OK" in str(action)) and raw_code:
-        match = re.search(r'\b\d{4,6}\b', str(raw_code))
+        match = re.search(r"\b\d{4,6}\b", str(raw_code))
         code = match.group(0) if match else str(raw_code).strip()
+        aid_str = str(aid)
 
-        row = await db.get_activation(aid)
+        row = await db.get_activation(aid_str)
         if row:
-            user_id = row["user_id"]
-            phone = row["phone"]
-            msg_id = row["message_id"]
-            cost_str = row.get("cost") or ""
-            
-            rate_line = f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n" if cost_str else ""
-            text = (
-                f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code>\n"
-                f"{rate_line}"
-                f"{EMOJI_CARD} <b>OTP:</b> <b>{code}</b>"
-            )
             bot = get_bot_instance()
-            if bot:
-                try:
-                    if msg_id:
-                        await bot.edit_message_text(
-                            text=text, chat_id=user_id, message_id=msg_id,
-                            reply_markup=kb.otp_copy_menu(code),
-                            parse_mode="HTML"
-                        )
-                    else:
-                        await bot.send_message(
-                            user_id, text,
-                            reply_markup=kb.otp_copy_menu(code),
-                            parse_mode="HTML"
-                        )
-
-                    await db.increment_user_stats(user_id, otps=1)
-                    await forward_to_log_group(bot, user_id, phone, aid, code)
-
-                    user = await get_cached_user(user_id)
-                    if user and user.get("api_key"):
-                        client = HeroSMSClient(user["api_key"])
-                        await client.set_status(aid, 6)
-                    await db.delete_activation(aid)
-                except Exception as e:
-                    logging.error(f"Failed to process webhook OTP for {user_id}: {e}")
+            try:
+                await finalize_otp_delivery(
+                    bot=bot,
+                    aid=aid_str,
+                    user_id=row["user_id"],
+                    phone=row["phone"],
+                    msg_id=row["message_id"],
+                    cost_str=row.get("cost") or "",
+                    code=code,
+                )
+            except Exception as e:
+                logging.error(f"Failed to process webhook OTP for {row['user_id']}: {e}")
         return web.Response(text="OK")
     return web.Response(text="Ignored")
 
 async def poll_sms(bot, chat_id: int, activation_id: str, phone: str, client: HeroSMSClient):
-    for _ in range(400):  # 400 * 3s = 1200 seconds = 20 Minutes
-        await asyncio.sleep(3)
+    # 300 * 4s = 1200 seconds = Full 20 Minutes Polling (lightweight on CPU/network)
+    for _ in range(300):
+        await asyncio.sleep(4)
         row = await db.get_activation(activation_id)
         if not row:
             return
 
         try:
-            res = await client.get_status(activation_id)
+            res = await asyncio.wait_for(client.get_status(activation_id), timeout=8.0)
             if isinstance(res, str):
                 if res.startswith("STATUS_OK:"):
-                    code = res.split(":", 1)[1]
-                    cost_str = row.get("cost") or ""
-                    
-                    rate_line = f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n" if cost_str else ""
-                    text = (
-                        f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code>\n"
-                        f"{rate_line}"
-                        f"{EMOJI_CARD} <b>OTP:</b> <b>{code}</b>"
+                    code = res.split(":", 1)[1].strip()
+                    await finalize_otp_delivery(
+                        bot=bot,
+                        aid=activation_id,
+                        user_id=chat_id,
+                        phone=phone,
+                        msg_id=row["message_id"],
+                        cost_str=row.get("cost") or "",
+                        code=code,
+                        client=client,
                     )
-                    msg_id = row["message_id"]
-                    if msg_id:
-                        await bot.edit_message_text(
-                            text=text, chat_id=chat_id, message_id=msg_id,
-                            reply_markup=kb.otp_copy_menu(code),
-                            parse_mode="HTML"
-                        )
-                    else:
-                        await bot.send_message(
-                            chat_id, text,
-                            reply_markup=kb.otp_copy_menu(code),
-                            parse_mode="HTML"
-                        )
-
-                    await db.increment_user_stats(chat_id, otps=1)
-                    await forward_to_log_group(bot, chat_id, phone, activation_id, code)
-
-                    await client.set_status(activation_id, 6)
-                    await db.delete_activation(activation_id)
                     return
                 elif res.startswith("STATUS_CANCEL"):
                     await db.delete_activation(activation_id)
@@ -398,25 +517,25 @@ async def cmd_start(message: Message, state: FSMContext):
 
         user = await get_cached_user(uid)
         if user and user.get("is_banned"):
-            await message.answer(f'{EMOJI_BAN} You are banned from using this bot.', parse_mode="HTML")
+            await message.answer(f"{EMOJI_BAN} You are banned from using this bot.", parse_mode="HTML")
             return
 
         if not user or not user.get("is_approved"):
             await message.answer(
-                f'{EMOJI_LOCK} <b>Access Restricted!</b>\n\n'
-                'This is a private paid bot. Your approval request has been forwarded to the Admin.',
+                f"{EMOJI_LOCK} <b>Access Restricted!</b>\n\n"
+                "This is a private paid bot. Your approval request has been forwarded to the Admin.",
                 parse_mode="HTML",
-                reply_markup=ReplyKeyboardRemove()
+                reply_markup=ReplyKeyboardRemove(),
             )
             bot = get_bot_instance()
             if bot:
                 username_str = f"@{uname}" if uname else "No Username"
                 alert_text = (
-                    f'{EMOJI_SIREN} <b>New Approval Request!</b>\n\n'
-                    f'{EMOJI_USER} <b>Name:</b> {html.escape(fname or "User")}\n'
-                    f'{EMOJI_PLANE} <b>Username:</b> {username_str}\n'
-                    f'{EMOJI_CARD} <b>User ID:</b> <code>{uid}</code>\n\n'
-                    'Select duration to approve:'
+                    f"{EMOJI_SIREN} <b>New Approval Request!</b>\n\n"
+                    f"{EMOJI_USER} <b>Name:</b> {html.escape(fname or 'User')}\n"
+                    f"{EMOJI_PLANE} <b>Username:</b> {username_str}\n"
+                    f"{EMOJI_CARD} <b>User ID:</b> <code>{uid}</code>\n\n"
+                    "Select duration to approve:"
                 )
                 await bot.send_message(
                     ADMIN_ID, alert_text, reply_markup=kb.approval_duration_menu(uid), parse_mode="HTML"
@@ -428,13 +547,15 @@ async def cmd_start(message: Message, state: FSMContext):
 
         maintenance = await get_cached_setting("maintenance", "0")
         if maintenance == "1" and uid != ADMIN_ID:
-            return await message.answer(f'{EMOJI_WARN} Bot is under maintenance. Contact Admin.', parse_mode="HTML")
+            return await message.answer(
+                f"{EMOJI_WARN} Bot is under maintenance. Contact Admin.", parse_mode="HTML"
+            )
 
         if not user.get("api_key"):
             await message.answer(
-                f'{EMOJI_TICK} <b>Welcome to Premium Bot!</b>\n\nPlease send your Activation API Key to get started:',
+                f"{EMOJI_TICK} <b>Welcome to Premium Bot!</b>\n\nPlease send your Activation API Key to get started:",
                 reply_markup=ReplyKeyboardRemove(),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
             await state.set_state(BotStates.waiting_for_api_key)
         else:
@@ -452,7 +573,10 @@ async def cb_approval_action(callback: CallbackQuery):
     if action == "reject":
         await db.set_approval_status(target_id, False)
         invalidate_user_cache(target_id)
-        await callback.message.edit_text(callback.message.html_text + f'\n\n<b>STATUS: REJECTED {EMOJI_CROSS}</b>', parse_mode="HTML")
+        await callback.message.edit_text(
+            callback.message.html_text + f"\n\n<b>STATUS: REJECTED {EMOJI_CROSS}</b>",
+            parse_mode="HTML",
+        )
         return await callback.answer("User Rejected")
 
     days_map = {"1": 1, "3": 3, "7": 7, "30": 30, "life": None}
@@ -462,7 +586,8 @@ async def cb_approval_action(callback: CallbackQuery):
 
     exp_label = f"{days} Day{'s' if days > 1 else ''}" if days else "Lifetime"
     await callback.message.edit_text(
-        callback.message.html_text + f'\n\n<b>STATUS: APPROVED ({exp_label}) {EMOJI_TICK}</b>', parse_mode="HTML"
+        callback.message.html_text + f"\n\n<b>STATUS: APPROVED ({exp_label}) {EMOJI_TICK}</b>",
+        parse_mode="HTML",
     )
     await callback.answer(f"Approved for {exp_label}!")
 
@@ -471,11 +596,11 @@ async def cb_approval_action(callback: CallbackQuery):
         try:
             await bot.send_message(
                 target_id,
-                f'{EMOJI_TICK} <b>Congratulations!</b>\n\n'
-                f'Your account has been approved by Admin for <b>{exp_label}</b>!\n'
-                f'Please send your Activation API Key to start using the bot:',
+                f"{EMOJI_TICK} <b>Congratulations!</b>\n\n"
+                f"Your account has been approved by Admin for <b>{exp_label}</b>!\n"
+                f"Please send your Activation API Key to start using the bot:",
                 reply_markup=ReplyKeyboardRemove(),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
         except Exception:
             pass
@@ -484,7 +609,7 @@ async def cb_approval_action(callback: CallbackQuery):
 async def process_api_key(message: Message, state: FSMContext):
     if not await is_allowed(message.from_user.id):
         await state.clear()
-        return await message.answer(f'{EMOJI_LOCK} You are not approved yet.', parse_mode="HTML")
+        return await message.answer(f"{EMOJI_LOCK} You are not approved yet.", parse_mode="HTML")
 
     text = message.text.strip()
     if text in MENU_BUTTONS:
@@ -494,19 +619,25 @@ async def process_api_key(message: Message, state: FSMContext):
     async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
         api_key = text.strip("\"'").strip()
         client = HeroSMSClient(api_key)
-        balance = await client.get_balance()
+        try:
+            balance = await asyncio.wait_for(client.get_balance(), timeout=6.0)
+        except Exception:
+            balance = None
 
         if balance is not None:
             await db.update_api_key(message.from_user.id, api_key)
             invalidate_user_cache(message.from_user.id)
             await state.clear()
             await message.answer(
-                f'{EMOJI_TICK} API Key saved successfully!\nBalance: <code>{balance:.4f} USD</code>',
+                f"{EMOJI_TICK} API Key saved successfully!\nBalance: <code>{balance:.4f} USD</code>",
                 reply_markup=kb.main_reply_menu(),
-                parse_mode="HTML"
+                parse_mode="HTML",
             )
         else:
-            await message.answer(f'{EMOJI_CROSS} Invalid API Key. Please check and try again.', parse_mode="HTML")
+            await message.answer(
+                f"{EMOJI_CROSS} Invalid API Key. Please check and try again.",
+                parse_mode="HTML",
+            )
 
 @router.callback_query(F.data == "menu_main")
 async def cb_menu_main(callback: CallbackQuery, state: FSMContext):
@@ -528,17 +659,20 @@ async def text_profile(message: Message):
         if not user or not user.get("api_key"):
             return await message.answer("Set your API Key first with /start")
         client = HeroSMSClient(user["api_key"])
-        balance = await client.get_balance()
+        try:
+            balance = await asyncio.wait_for(client.get_balance(), timeout=5.0)
+        except Exception:
+            balance = None
         bal_str = f"<code>{balance:.4f} USD</code>" if balance is not None else "Error"
         exp_str = user.get("expiry_date") or "Lifetime"
-        daily_otp = await db.get_user_daily_otp(message.from_user.id)
+        daily_otp, yest_otp = await get_bd_user_otp_stats(message.from_user.id)
         text = (
-            f'{EMOJI_USER} <b>Account Profile</b>\n\n'
-            f'{EMOJI_CARD} <b>Balance:</b> {bal_str}\n'
-            f'{EMOJI_PLANE} <b>Subscription Expiry:</b> <code>{exp_str}</code>\n'
-            f'{EMOJI_KEY} <b>API Key:</b> <code>{user["api_key"][:12]}...</code>\n'
-            f'{EMOJI_BOX} <b>Total Purchased:</b> {user.get("total_purchased", 0)}\n'
-            f'{EMOJI_CHART} <b>Today OTPs:</b> <b>{daily_otp}</b> | Lifetime: {user.get("total_otps", 0)}'
+            f"{EMOJI_USER} <b>Account Profile</b>\n\n"
+            f"{EMOJI_CARD} <b>Balance:</b> {bal_str}\n"
+            f"{EMOJI_PLANE} <b>Subscription Expiry:</b> <code>{exp_str}</code>\n"
+            f"{EMOJI_KEY} <b>API Key:</b> <code>{user['api_key'][:12]}...</code>\n"
+            f"{EMOJI_BOX} <b>Total Purchased:</b> {user.get('total_purchased', 0)}\n"
+            f"{EMOJI_CHART} <b>Today OTPs (BD):</b> <b>{daily_otp}</b> | Yesterday: <b>{yest_otp}</b> | Lifetime: {user.get('total_otps', 0)}"
         )
         await message.answer(text, reply_markup=kb.profile_menu(), parse_mode="HTML")
 
@@ -558,22 +692,43 @@ async def text_balance(message: Message):
         if not user or not user.get("api_key"):
             return await message.answer("Set your API Key first.")
         client = HeroSMSClient(user["api_key"])
-        balance = await client.get_balance()
+        try:
+            balance = await asyncio.wait_for(client.get_balance(), timeout=5.0)
+        except Exception:
+            balance = None
         if balance is not None:
-            alert = f'\n{EMOJI_WARN} <b>Warning:</b> Balance is below $0.50! Please recharge.' if balance < 0.50 else ""
-            await message.answer(f'{EMOJI_CARD} Balance: <code>{balance:.4f} USD</code>{alert}', parse_mode="HTML")
+            alert = (
+                f"\n{EMOJI_WARN} <b>Warning:</b> Balance is below $0.50! Please recharge."
+                if balance < 0.50
+                else ""
+            )
+            await message.answer(
+                f"{EMOJI_CARD} Balance: <code>{balance:.4f} USD</code>{alert}",
+                parse_mode="HTML",
+            )
         else:
-            await message.answer(f'{EMOJI_CROSS} Error fetching balance.', parse_mode="HTML")
+            await message.answer(f"{EMOJI_CROSS} Error fetching balance.", parse_mode="HTML")
 
-async def buy_single_number_process(bot, user_id: int, chat_id: int, service: str, country_id: int, client: HeroSMSClient):
-    active_op = await get_active_operator()
-    active_price = await get_active_max_price()
-    excluded_prefixes = await get_active_prefixes()
-    
+async def buy_single_number_process(
+    bot,
+    user_id: int,
+    chat_id: int,
+    service: str,
+    country_id: int,
+    client: HeroSMSClient,
+):
+    active_op, active_price, excluded_prefixes = await asyncio.gather(
+        get_active_operator(),
+        get_active_max_price(),
+        get_active_prefixes(),
+    )
+
     phone_exception_str = ",".join(excluded_prefixes[:20]) if excluded_prefixes else None
-    init_bal = await client.get_balance()
 
     max_retries = 3
+    res = None
+    aid = ""
+    phone = "Unknown"
     for attempt in range(max_retries):
         try:
             res = await asyncio.wait_for(
@@ -582,9 +737,9 @@ async def buy_single_number_process(bot, user_id: int, chat_id: int, service: st
                     country=country_id,
                     max_price=active_price,
                     phone_exception=phone_exception_str,
-                    operator=active_op
+                    operator=active_op,
                 ),
-                timeout=6.0
+                timeout=6.0,
             )
         except Exception:
             return False
@@ -611,13 +766,12 @@ async def buy_single_number_process(bot, user_id: int, chat_id: int, service: st
 
     cost_val = res.get("cost")
     if cost_val is not None:
-        cost_str = f"${float(cost_val):.3f}"
-    else:
-        curr_bal = await client.get_balance()
-        if init_bal is not None and curr_bal is not None and (init_bal - curr_bal) > 0:
-            cost_str = f"${(init_bal - curr_bal):.3f}"
-        else:
+        try:
+            cost_str = f"${float(cost_val):.3f}"
+        except Exception:
             cost_str = f"${active_price:.3f}"
+    else:
+        cost_str = f"${active_price:.3f}"
 
     msg = await bot.send_message(
         chat_id,
@@ -625,12 +779,16 @@ async def buy_single_number_process(bot, user_id: int, chat_id: int, service: st
         f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n"
         f"{EMOJI_CARD} <b>OTP:</b> <b>Waiting for SMS...</b>",
         reply_markup=kb.number_action_menu(aid),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
     await db.save_activation(aid, user_id, phone, msg.message_id, cost=cost_str)
 
-    asyncio.create_task(background_check_and_update(bot, chat_id, msg.message_id, aid, phone, cost_str, client, user_id))
+    asyncio.create_task(
+        background_check_and_update(
+            bot, chat_id, msg.message_id, aid, phone, cost_str, client, user_id
+        )
+    )
     asyncio.create_task(poll_sms(bot, chat_id, aid, phone, client))
 
     return True
@@ -643,27 +801,38 @@ async def cb_refresh_sms(callback: CallbackQuery):
         return
     async with ChatActionSender.typing(bot=callback.bot, chat_id=callback.message.chat.id):
         client = HeroSMSClient(user["api_key"])
-        res = await client.get_status(aid)
+        try:
+            res = await asyncio.wait_for(client.get_status(aid), timeout=6.0)
+        except Exception:
+            return await callback.answer("API Timeout. Try again.", show_alert=True)
 
         if isinstance(res, str):
             if res.startswith("STATUS_OK:"):
-                code = res.split(":", 1)[1]
+                code = res.split(":", 1)[1].strip()
                 row = await db.get_activation(aid)
                 phone = row["phone"] if row else "Unknown"
-                cost_str = row.get("cost") or ""
-                rate_line = f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n" if cost_str else ""
-                
-                await callback.message.edit_text(
-                    f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code>\n"
-                    f"{rate_line}"
-                    f"{EMOJI_CARD} <b>OTP:</b> <b>{code}</b>",
-                    reply_markup=kb.otp_copy_menu(code),
-                    parse_mode="HTML"
+                cost_str = row.get("cost") if row else ""
+                msg_id = row["message_id"] if row else callback.message.message_id
+
+                delivered = await finalize_otp_delivery(
+                    bot=callback.bot,
+                    aid=aid,
+                    user_id=callback.from_user.id,
+                    phone=phone,
+                    msg_id=msg_id,
+                    cost_str=cost_str or "",
+                    code=code,
+                    client=client,
                 )
-                await db.increment_user_stats(callback.from_user.id, otps=1)
-                await forward_to_log_group(callback.bot, callback.from_user.id, phone, aid, code)
-                await client.set_status(aid, 6)
-                await db.delete_activation(aid)
+                if not delivered and not row:
+                    rate_line = f"{EMOJI_CARD} <b>Rate:</b> <code>{cost_str}</code>\n\n" if cost_str else ""
+                    await callback.message.edit_text(
+                        f"{EMOJI_FLAG} <b>Number:</b> <code>+{phone}</code>\n"
+                        f"{rate_line}"
+                        f"{EMOJI_CARD} <b>OTP:</b> <b>{code}</b>",
+                        reply_markup=kb.otp_copy_menu(code),
+                        parse_mode="HTML",
+                    )
                 await callback.answer("OTP Received!")
             elif res.startswith("STATUS_WAIT_CODE"):
                 await callback.answer("Still waiting for OTP...", show_alert=True)
@@ -682,12 +851,18 @@ async def cb_cancel_single(callback: CallbackQuery):
     if not user or not user.get("api_key"):
         return
     client = HeroSMSClient(user["api_key"])
-    res = await client.set_status(aid, 8)
+    try:
+        res = await asyncio.wait_for(client.set_status(aid, 8), timeout=6.0)
+    except Exception:
+        return await callback.answer("API Timeout. Try again.", show_alert=True)
+
     if isinstance(res, str) and (res.startswith("ACCESS_CANCEL") or res.startswith("STATUS_CANCEL")):
         await db.delete_activation(aid)
         await callback.message.edit_text("Cancelled. Balance refunded.", parse_mode="HTML")
     elif isinstance(res, str) and "EARLY_CANCEL_DENIED" in res:
-        await callback.answer("Cannot cancel within first 2 minutes. Auto-refund worker active.", show_alert=True)
+        await callback.answer(
+            "Cannot cancel within first 2 minutes. Auto-refund worker active.", show_alert=True
+        )
     else:
         err = res.get("title", str(res)) if isinstance(res, dict) else str(res)
         await callback.answer(f"Error: {err}", show_alert=True)
@@ -699,7 +874,10 @@ async def text_bulk_buy(message: Message, state: FSMContext):
     user = await get_cached_user(message.from_user.id)
     if not user or not user.get("api_key"):
         return await message.answer("Please send your Activation API Key first.")
-    await message.answer(f'{EMOJI_BOX} <b>Bulk Purchase</b>\n\nHow many numbers do you want to buy? (1-50):', parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_BOX} <b>Bulk Purchase</b>\n\nHow many numbers do you want to buy? (1-50):",
+        parse_mode="HTML",
+    )
     await state.set_state(BotStates.waiting_for_bulk_amount)
 
 @router.message(BotStates.waiting_for_bulk_amount)
@@ -723,13 +901,19 @@ async def process_bulk_amount(message: Message, state: FSMContext):
         return await message.answer("Please set your API key first.")
 
     client = HeroSMSClient(user["api_key"])
-    await message.answer(f'{EMOJI_PLANE} Starting bulk purchase of {amount} numbers...', parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_PLANE} Starting bulk purchase of {amount} numbers...", parse_mode="HTML"
+    )
 
     delivered_count = 0
     for i in range(amount):
         success = await buy_single_number_process(
-            message.bot, message.from_user.id, message.chat.id,
-            TG_SERVICE, COLOMBIA_ID, client
+            message.bot,
+            message.from_user.id,
+            message.chat.id,
+            TG_SERVICE,
+            COLOMBIA_ID,
+            client,
         )
         if success:
             delivered_count += 1
@@ -738,10 +922,16 @@ async def process_bulk_amount(message: Message, state: FSMContext):
         await asyncio.sleep(0.08)
 
     if delivered_count == amount:
-        await message.answer(f"{EMOJI_TICK} <b>Order Completed:</b> Successfully purchased all <b>{delivered_count}/{amount}</b> numbers!", parse_mode="HTML")
+        await message.answer(
+            f"{EMOJI_TICK} <b>Order Completed:</b> Successfully purchased all <b>{delivered_count}/{amount}</b> numbers!",
+            parse_mode="HTML",
+        )
     else:
         failed_count = amount - delivered_count
-        await message.answer(f"{EMOJI_WARN} <b>Order Finished:</b> Delivered <b>{delivered_count}/{amount}</b> numbers (Stock unavailable or limit reached: {failed_count} failed).", parse_mode="HTML")
+        await message.answer(
+            f"{EMOJI_WARN} <b>Order Finished:</b> Delivered <b>{delivered_count}/{amount}</b> numbers (Stock unavailable or limit reached: {failed_count} failed).",
+            parse_mode="HTML",
+        )
 
 @router.message(F.text == "Active Numbers")
 async def text_active_numbers(message: Message):
@@ -752,7 +942,10 @@ async def text_active_numbers(message: Message):
         if not user or not user.get("api_key"):
             return await message.answer("Set your API Key first.")
         client = HeroSMSClient(user["api_key"])
-        res = await client.get_active_activations()
+        try:
+            res = await asyncio.wait_for(client.get_active_activations(), timeout=6.0)
+        except Exception:
+            return await message.answer(f"{EMOJI_WARN} API Timeout fetching active numbers.", parse_mode="HTML")
 
         if not (isinstance(res, dict) and res.get("status") == "success"):
             err = res.get("title", str(res)) if isinstance(res, dict) else str(res)
@@ -760,9 +953,13 @@ async def text_active_numbers(message: Message):
 
         activations = res.get("data", [])
         if not activations:
-            return await message.answer(f'{EMOJI_WARN} No active numbers.', parse_mode="HTML")
+            return await message.answer(f"{EMOJI_WARN} No active numbers.", parse_mode="HTML")
 
-        await message.answer(f"Active Numbers ({len(activations)}):", reply_markup=kb.active_numbers_menu(activations), parse_mode="HTML")
+        await message.answer(
+            f"Active Numbers ({len(activations)}):",
+            reply_markup=kb.active_numbers_menu(activations),
+            parse_mode="HTML",
+        )
 
 @router.callback_query(F.data == "cancel_all_active")
 async def cb_cancel_all_active(callback: CallbackQuery):
@@ -770,22 +967,30 @@ async def cb_cancel_all_active(callback: CallbackQuery):
         return
     user = await get_cached_user(callback.from_user.id)
     client = HeroSMSClient(user["api_key"])
-    res = await client.get_active_activations()
+    try:
+        res = await asyncio.wait_for(client.get_active_activations(), timeout=6.0)
+    except Exception:
+        return await callback.answer("API Timeout.", show_alert=True)
+
     if not (isinstance(res, dict) and res.get("status") == "success"):
         return await callback.answer("Failed to fetch active numbers.", show_alert=True)
     activations = res.get("data", [])
     if not activations:
         return await callback.answer("No active numbers to cancel.", show_alert=True)
 
-    await callback.message.edit_text(f"Cancelling {len(activations)} numbers... please wait.", parse_mode="HTML")
+    await callback.message.edit_text(
+        f"Cancelling {len(activations)} numbers... please wait.", parse_mode="HTML"
+    )
 
     async def cancel_one(act):
         aid = str(act.get("activationId", ""))
         if not aid:
             return False
         try:
-            r = await client.set_status(aid, 8)
-            if (isinstance(r, str) and ("CANCEL" in r)) or (isinstance(r, dict) and r.get("status") == "success"):
+            r = await asyncio.wait_for(client.set_status(aid, 8), timeout=6.0)
+            if (isinstance(r, str) and ("CANCEL" in r)) or (
+                isinstance(r, dict) and r.get("status") == "success"
+            ):
                 await db.delete_activation(aid)
                 return True
         except Exception:
@@ -794,14 +999,20 @@ async def cb_cancel_all_active(callback: CallbackQuery):
 
     results = await asyncio.gather(*[cancel_one(a) for a in activations])
     ok = sum(1 for x in results if x)
-    await callback.message.edit_text(f"Cancelled {ok}/{len(activations)} numbers. Balance refunded.", parse_mode="HTML")
+    await callback.message.edit_text(
+        f"Cancelled {ok}/{len(activations)} numbers. Balance refunded.", parse_mode="HTML"
+    )
 
 @router.callback_query(F.data.startswith("active_cancel_"))
 async def cb_active_cancel(callback: CallbackQuery):
     aid = callback.data[len("active_cancel_"):]
     user = await get_cached_user(callback.from_user.id)
     client = HeroSMSClient(user["api_key"])
-    r = await client.set_status(aid, 8)
+    try:
+        r = await asyncio.wait_for(client.set_status(aid, 8), timeout=6.0)
+    except Exception:
+        return await callback.answer("API Timeout.", show_alert=True)
+
     if isinstance(r, str) and ("CANCEL" in r):
         await db.delete_activation(aid)
         await callback.answer("Cancelled!", show_alert=True)
@@ -822,16 +1033,20 @@ async def cmd_admin(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     await message.answer(
-        f'{EMOJI_KEY} <b>Admin Control Panel Activated!</b>\n\nKeyboard switched to Admin tools:',
+        f"{EMOJI_KEY} <b>Admin Control Panel Activated!</b>\n\nKeyboard switched to Admin tools:",
         reply_markup=kb.admin_reply_menu(),
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
 
 @router.message(F.text == "⬅️ Back to User Menu")
 async def back_to_user_menu(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
-    await message.answer(f'{EMOJI_PLANE} Switched back to User Menu:', reply_markup=kb.main_reply_menu(), parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_PLANE} Switched back to User Menu:",
+        reply_markup=kb.main_reply_menu(),
+        parse_mode="HTML",
+    )
 
 @router.message(F.text == "⚙️ Buy Config (Operator/Price)")
 async def admin_buy_config(message: Message):
@@ -845,7 +1060,9 @@ async def admin_buy_config(message: Message):
         f"💲 <b>Maximum Price:</b> <code>${current_price:.3f}</code>\n\n"
         f"Click below to change instantly:"
     )
-    await message.answer(text, reply_markup=kb.admin_config_menu(current_op, current_price), parse_mode="HTML")
+    await message.answer(
+        text, reply_markup=kb.admin_config_menu(current_op, current_price), parse_mode="HTML"
+    )
 
 @router.callback_query(F.data.startswith("cfg_op_"))
 async def cb_config_quick_operator(callback: CallbackQuery):
@@ -861,13 +1078,18 @@ async def cb_config_quick_operator(callback: CallbackQuery):
         f"💲 <b>Maximum Price:</b> <code>${current_price:.3f}</code>\n\n"
         f"Click below to change instantly:"
     )
-    await callback.message.edit_text(text, reply_markup=kb.admin_config_menu(op, current_price), parse_mode="HTML")
+    await callback.message.edit_text(
+        text, reply_markup=kb.admin_config_menu(op, current_price), parse_mode="HTML"
+    )
 
 @router.callback_query(F.data == "cfg_set_operator")
 async def cb_cfg_set_op_manual(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         return
-    await callback.message.edit_text("Send the operator code (e.g. <code>claro</code>, <code>movistar</code>, <code>tigo</code>, or <code>any</code>):", parse_mode="HTML")
+    await callback.message.edit_text(
+        "Send the operator code (e.g. <code>claro</code>, <code>movistar</code>, <code>tigo</code>, or <code>any</code>):",
+        parse_mode="HTML",
+    )
     await state.set_state(BotStates.waiting_for_operator)
 
 @router.message(BotStates.waiting_for_operator)
@@ -878,16 +1100,20 @@ async def process_manual_operator(message: Message, state: FSMContext):
     if text in ["cancel", "back"] or message.text.strip() in MENU_BUTTONS:
         await state.clear()
         return await message.answer("Operator setting cancelled.")
-    
+
     await update_cached_setting("buy_operator", text)
     await state.clear()
-    await message.answer(f"{EMOJI_TICK} Purchase operator updated to: <b>{text.upper()}</b>", parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_TICK} Purchase operator updated to: <b>{text.upper()}</b>", parse_mode="HTML"
+    )
 
 @router.callback_query(F.data == "cfg_set_price")
 async def cb_cfg_set_price(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         return
-    await callback.message.edit_text("Send the new <b>Max Price</b> in USD (e.g. 0.145, 0.20, 0.41):", parse_mode="HTML")
+    await callback.message.edit_text(
+        "Send the new <b>Max Price</b> in USD (e.g. 0.145, 0.20, 0.41):", parse_mode="HTML"
+    )
     await state.set_state(BotStates.waiting_for_max_price)
 
 @router.message(BotStates.waiting_for_max_price)
@@ -902,12 +1128,14 @@ async def process_manual_max_price(message: Message, state: FSMContext):
         val = float(text)
         if val <= 0:
             raise ValueError
-    except:
+    except Exception:
         return await message.answer("Please send a valid positive number:")
 
     await update_cached_setting("buy_max_price", str(val))
     await state.clear()
-    await message.answer(f"{EMOJI_TICK} Max purchase price set to: <b>${val:.3f}</b>", parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_TICK} Max purchase price set to: <b>${val:.3f}</b>", parse_mode="HTML"
+    )
 
 @router.callback_query(F.data == "menu_admin_close")
 async def cb_admin_menu_close(callback: CallbackQuery, state: FSMContext):
@@ -936,14 +1164,19 @@ async def cb_pfx_view(callback: CallbackQuery):
         return
     prefixes = await get_active_prefixes()
     pref_str = "\n".join([f"• <code>{p}</code>" for p in prefixes]) if prefixes else "<i>No excluded prefixes</i>"
-    await callback.message.answer(f"📋 <b>All Excluded Prefixes:</b>\n\n{pref_str}", parse_mode="HTML")
+    await callback.message.answer(
+        f"📋 <b>All Excluded Prefixes:</b>\n\n{pref_str}", parse_mode="HTML"
+    )
     await callback.answer()
 
 @router.callback_query(F.data == "pfx_add")
 async def cb_pfx_add(callback: CallbackQuery, state: FSMContext):
     if callback.from_user.id != ADMIN_ID:
         return
-    await callback.message.edit_text("Send the prefix you want to exclude (e.g. <code>57319</code> or multiple separated by commas):", parse_mode="HTML")
+    await callback.message.edit_text(
+        "Send the prefix you want to exclude (e.g. <code>57319</code> or multiple separated by commas):",
+        parse_mode="HTML",
+    )
     await state.set_state(BotStates.waiting_for_add_prefix)
 
 @router.message(BotStates.waiting_for_add_prefix)
@@ -956,7 +1189,7 @@ async def process_add_prefix(message: Message, state: FSMContext):
         return await message.answer("Action cancelled.")
 
     current = await get_active_prefixes()
-    new_items = [re.sub(r'[^\d]', '', x) for x in text.split(",") if re.sub(r'[^\d]', '', x)]
+    new_items = [re.sub(r"[^\d]", "", x) for x in text.split(",") if re.sub(r"[^\d]", "", x)]
     if not new_items:
         return await message.answer("Please send valid numeric prefix(es):")
 
@@ -968,14 +1201,19 @@ async def process_add_prefix(message: Message, state: FSMContext):
 
     await update_cached_setting("buy_excluded_prefixes", json.dumps(current))
     await state.clear()
-    await message.answer(f"{EMOJI_TICK} Added prefixes: {', '.join(added)}\nTotal active: {len(current)}", parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_TICK} Added prefixes: {', '.join(added)}\nTotal active: {len(current)}",
+        parse_mode="HTML",
+    )
 
 @router.callback_query(F.data == "pfx_clear_all")
 async def cb_pfx_clear_all(callback: CallbackQuery):
     if callback.from_user.id != ADMIN_ID:
         return
     await update_cached_setting("buy_excluded_prefixes", json.dumps([]))
-    await callback.message.edit_text(f"{EMOJI_TICK} Shob excluded prefixes clear kora hoyeche!", parse_mode="HTML")
+    await callback.message.edit_text(
+        f"{EMOJI_TICK} Shob excluded prefixes clear kora hoyeche!", parse_mode="HTML"
+    )
     await callback.answer("Cleared all prefixes!")
 
 @router.callback_query(F.data == "pfx_remove")
@@ -987,7 +1225,7 @@ async def cb_pfx_remove(callback: CallbackQuery, state: FSMContext):
     await callback.message.edit_text(
         f"Currently excluded: {pref_str}\n\n"
         "Send the prefix(es) you want to remove (e.g. <code>57319, 57350</code>):",
-        parse_mode="HTML"
+        parse_mode="HTML",
     )
     await state.set_state(BotStates.waiting_for_remove_prefix)
 
@@ -1001,7 +1239,7 @@ async def process_remove_prefix(message: Message, state: FSMContext):
         return await message.answer("Action cancelled.")
 
     current = await get_active_prefixes()
-    raw_targets = re.findall(r'\d+', text)
+    raw_targets = re.findall(r"\d+", text)
     if not raw_targets:
         return await message.answer("Please send valid numeric prefix(es):")
 
@@ -1026,80 +1264,183 @@ async def process_remove_prefix(message: Message, state: FSMContext):
 
     await message.answer("\n".join(reply_lines), parse_mode="HTML")
 
-# --- 3-in-1 Combo Analytics Handler (Users & Activity Analytics) ---
+# --- Fast Concurrent 3-in-1 Combo Analytics Builder (BD Timezone + Yesterday OTPs) ---
+def analytics_action_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🔄 Refresh Analytics", callback_data="admin_refresh_analytics"),
+                InlineKeyboardButton(text="🧹 Clear Cache", callback_data="admin_clear_cache"),
+            ]
+        ]
+    )
+
+async def build_analytics_report() -> tuple[str, float]:
+    t_start = time.perf_counter()
+    users = await db.get_approved_users()
+    if not users:
+        elapsed = time.perf_counter() - t_start
+        return f"{EMOJI_WARN} No approved users found.", elapsed
+
+    async def fetch_user_metrics(u: dict):
+        uid = u["user_id"]
+        api_key = u.get("api_key")
+
+        async def get_bal_safe():
+            if not api_key:
+                return "N/A"
+            try:
+                client = HeroSMSClient(api_key)
+                bal = await asyncio.wait_for(client.get_balance(), timeout=3.5)
+                if bal is not None:
+                    return f"${bal:.3f}"
+                return "Error"
+            except asyncio.TimeoutError:
+                return "Timeout"
+            except Exception:
+                return "Error"
+
+        bal_str, (today_otp, yest_otp) = await asyncio.gather(
+            get_bal_safe(),
+            get_bd_user_otp_stats(uid),
+        )
+        return bal_str, today_otp, yest_otp
+
+    # Concurrent execution across all users so 10+ users finish in ~1-2 seconds
+    metrics_list = await asyncio.gather(*[fetch_user_metrics(u) for u in users])
+
+    total_bot_bought = sum(u.get("total_purchased", 0) for u in users)
+    total_bot_otps = sum(u.get("total_otps", 0) for u in users)
+    total_today_otps = sum(m[1] for m in metrics_list)
+    total_yest_otps = sum(m[2] for m in metrics_list)
+    overall_success_rate = (
+        (total_bot_otps / total_bot_bought * 100) if total_bot_bought > 0 else 0.0
+    )
+
+    now_utc = datetime.now(timezone.utc)
+    now_bd_str = get_bd_now().strftime("%d %b %Y, %I:%M %p BD")
+
+    lines = [
+        f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n",
+        f"{EMOJI_CLOCK} <b>BD Time:</b> <code>{now_bd_str}</code>",
+        f"{EMOJI_USER} <b>Approved Users:</b> <code>{len(users)}</code>",
+        f"{EMOJI_BOX} <b>Total Bought (Lifetime):</b> <code>{total_bot_bought}</code>",
+        f"{EMOJI_CARD} <b>Today OTPs (BD):</b> <code>{total_today_otps}</code> | <b>Yesterday OTPs:</b> <code>{total_yest_otps}</code>",
+        f"{EMOJI_CARD} <b>Total OTPs (Lifetime):</b> <code>{total_bot_otps}</code>",
+        f"{EMOJI_TICK} <b>Overall Success Rate:</b> <b>{overall_success_rate:.1f}%</b>",
+        f"\n───────────────────",
+        f"👥 <b>Per-User Detailed Breakdown:</b>\n",
+    ]
+
+    for idx, (u, (user_bal_str, daily_otp, yest_otp)) in enumerate(
+        zip(users, metrics_list), 1
+    ):
+        uname = f"@{u['username']}" if u["username"] else "No Username"
+        total_purchased = u.get("total_purchased", 0)
+        total_otps = u.get("total_otps", 0)
+        user_success_rate = (
+            (total_otps / total_purchased * 100) if total_purchased > 0 else 0.0
+        )
+
+        # Subscription Status
+        exp = u.get("expiry_date")
+        time_left_str = "Lifetime"
+        if exp and exp != "LIFETIME":
+            try:
+                exp_date = datetime.strptime(exp, "%Y-%m-%d %H:%M:%S").replace(
+                    tzinfo=timezone.utc
+                )
+                if exp_date > now_utc:
+                    delta = exp_date - now_utc
+                    time_left_str = f"{delta.days}d left"
+                else:
+                    time_left_str = "Expired"
+            except Exception:
+                pass
+
+        full_name_clean = html.escape(str(u.get("full_name") or "User"))
+        api_preview = (
+            f"<code>{u['api_key'][:8]}...</code>" if u.get("api_key") else "<i>Not Set</i>"
+        )
+
+        lines.append(
+            f"<b>{idx}. {full_name_clean}</b> ({uname})\n"
+            f" ├ {EMOJI_ID} ID: <code>{u['user_id']}</code> | Bal: <b>{user_bal_str}</b>\n"
+            f" ├ {EMOJI_KEY} Key: {api_preview} | Sub: <code>{time_left_str}</code>\n"
+            f" ├ {EMOJI_BOX} Bought: <b>{total_purchased}</b> | Today OTP: <b>{daily_otp}</b> | Yesterday: <b>{yest_otp}</b>\n"
+            f" └ {EMOJI_CHART} Total OTP: <b>{total_otps}</b> (Success: <b>{user_success_rate:.1f}%</b>)\n"
+        )
+
+    elapsed = time.perf_counter() - t_start
+    lines.append(f"⚡ <i>Generated in {elapsed:.2f}s (Cached & Concurrent)</i>")
+    logging.info(f"Analytics report generated in {elapsed:.2f}s for {len(users)} users")
+    return "\n".join(lines), elapsed
+
 @router.message(F.text == "📊 Users & Activity Analytics")
 async def admin_combined_analytics(message: Message):
     if message.from_user.id != ADMIN_ID:
         return
     async with ChatActionSender.typing(bot=message.bot, chat_id=message.chat.id):
-        users = await db.get_approved_users()
-        if not users:
-            return await message.answer(f"{EMOJI_WARN} No approved users found.")
-
-        total_bot_bought = sum(u.get("total_purchased", 0) for u in users)
-        total_bot_otps = sum(u.get("total_otps", 0) for u in users)
-        overall_success_rate = (total_bot_otps / total_bot_bought * 100) if total_bot_bought > 0 else 0.0
-
-        lines = [
-            f"{EMOJI_CHART} <b>System-Wide Performance & Analytics</b>\n",
-            f"{EMOJI_USER} <b>Approved Users:</b> <code>{len(users)}</code>",
-            f"{EMOJI_BOX} <b>Total Bought (Lifetime):</b> <code>{total_bot_bought}</code>",
-            f"{EMOJI_CARD} <b>Total OTPs (Lifetime):</b> <code>{total_bot_otps}</code>",
-            f"{EMOJI_TICK} <b>Overall Success Rate:</b> <b>{overall_success_rate:.1f}%</b>",
-            f"\n───────────────────",
-            f"👥 <b>Per-User Detailed Breakdown:</b>\n"
-        ]
-
-        now = datetime.now(timezone.utc)
-        for idx, u in enumerate(users, 1):
-            uname = f"@{u['username']}" if u['username'] else "No Username"
-            daily_otp = await db.get_user_daily_otp(u["user_id"])
-            total_purchased = u.get("total_purchased", 0)
-            total_otps = u.get("total_otps", 0)
-            user_success_rate = (total_otps / total_purchased * 100) if total_purchased > 0 else 0.0
-
-            # Balance fetch for user
-            user_bal_str = "N/A"
-            if u.get("api_key"):
-                try:
-                    client = HeroSMSClient(u["api_key"])
-                    bal = await client.get_balance()
-                    if bal is not None:
-                        user_bal_str = f"${bal:.3f}"
-                except Exception:
-                    pass
-
-            # Subscription Status
-            exp = u.get("expiry_date")
-            time_left_str = "Lifetime"
-            if exp and exp != "LIFETIME":
-                try:
-                    exp_date = datetime.strptime(exp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-                    if exp_date > now:
-                        delta = exp_date - now
-                        time_left_str = f"{delta.days}d left"
-                    else:
-                        time_left_str = "Expired"
-                except Exception:
-                    pass
-
-            full_name_clean = html.escape(str(u.get('full_name') or 'User'))
-            api_preview = f"<code>{u['api_key'][:8]}...</code>" if u.get('api_key') else "<i>Not Set</i>"
-
-            lines.append(
-                f"<b>{idx}. {full_name_clean}</b> ({uname})\n"
-                f" ├ {EMOJI_ID} ID: <code>{u['user_id']}</code> | Bal: <b>{user_bal_str}</b>\n"
-                f" ├ {EMOJI_KEY} Key: {api_preview} | Sub: <code>{time_left_str}</code>\n"
-                f" ├ {EMOJI_BOX} Bought: <b>{total_purchased}</b> | Today OTP: <b>{daily_otp}</b>\n"
-                f" └ {EMOJI_CHART} Total OTP: <b>{total_otps}</b> (Success: <b>{user_success_rate:.1f}%</b>)\n"
-            )
-
-        text = "\n".join(lines)
+        text, _ = await build_analytics_report()
+        markup = analytics_action_keyboard()
         if len(text) > 4000:
-            for chunk in [text[j:j+4000] for j in range(0, len(text), 4000)]:
-                await message.answer(chunk, parse_mode="HTML")
+            chunks = [text[j : j + 4000] for j in range(0, len(text), 4000)]
+            for i, chunk in enumerate(chunks):
+                await message.answer(
+                    chunk,
+                    reply_markup=markup if i == len(chunks) - 1 else None,
+                    parse_mode="HTML",
+                )
         else:
-            await message.answer(text, parse_mode="HTML")
+            await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+@router.callback_query(F.data == "admin_refresh_analytics")
+async def cb_admin_refresh_analytics(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return await callback.answer("Unauthorized", show_alert=True)
+    await callback.answer("Refreshing analytics...")
+    text, _ = await build_analytics_report()
+    markup = analytics_action_keyboard()
+    try:
+        if len(text) > 4000:
+            chunks = [text[j : j + 4000] for j in range(0, len(text), 4000)]
+            await callback.message.edit_text(chunks[0], parse_mode="HTML")
+            for i, chunk in enumerate(chunks[1:], 1):
+                await callback.message.answer(
+                    chunk,
+                    reply_markup=markup if i == len(chunks) - 1 else None,
+                    parse_mode="HTML",
+                )
+        else:
+            await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+    except Exception:
+        pass
+
+@router.callback_query(F.data == "admin_clear_cache")
+async def cb_admin_clear_cache(callback: CallbackQuery):
+    if callback.from_user.id != ADMIN_ID:
+        return await callback.answer("Unauthorized", show_alert=True)
+    u_count = len(USER_CACHE)
+    s_count = len(SETTINGS_CACHE)
+    clear_all_caches()
+    logging.info(f"Admin cleared cache ({u_count} users, {s_count} settings)")
+    await callback.answer(
+        f"✅ Cache cleared! ({u_count} users, {s_count} settings refreshed)",
+        show_alert=True,
+    )
+
+@router.message(Command("clearcache"))
+async def cmd_admin_clear_cache(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    u_count = len(USER_CACHE)
+    s_count = len(SETTINGS_CACHE)
+    clear_all_caches()
+    await message.answer(
+        f"{EMOJI_TICK} <b>Cache Cleared Successfully!</b>\n"
+        f"Cleared <code>{u_count}</code> user entries & <code>{s_count}</code> settings.",
+        parse_mode="HTML",
+    )
 
 @router.message(F.text == "⚙️ Toggle Maintenance")
 @router.message(F.text == "⚙ Toggle Maintenance")
@@ -1109,14 +1450,22 @@ async def admin_toggle_maint(message: Message):
     current = await get_cached_setting("maintenance", "0")
     new_val = "0" if current == "1" else "1"
     await update_cached_setting("maintenance", new_val)
-    status_label = f'ENABLED (Users Locked {EMOJI_CROSS})' if new_val == "1" else f'DISABLED (Normal Mode {EMOJI_TICK})'
-    await message.answer(f'{EMOJI_WARN} Maintenance Mode is now: <b>{status_label}</b>', parse_mode="HTML")
+    status_label = (
+        f"ENABLED (Users Locked {EMOJI_CROSS})"
+        if new_val == "1"
+        else f"DISABLED (Normal Mode {EMOJI_TICK})"
+    )
+    await message.answer(
+        f"{EMOJI_WARN} Maintenance Mode is now: <b>{status_label}</b>", parse_mode="HTML"
+    )
 
 @router.message(F.text == "🚫 Ban / Unban User")
 async def admin_req_ban(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
-    await message.answer("Send the <b>User ID</b> to Ban / Unban (or send cancel):", parse_mode="HTML")
+    await message.answer(
+        "Send the <b>User ID</b> to Ban / Unban (or send cancel):", parse_mode="HTML"
+    )
     await state.set_state(BotStates.waiting_for_ban_id)
 
 @router.message(BotStates.waiting_for_ban_id)
@@ -1140,7 +1489,7 @@ async def process_ban_id(message: Message, state: FSMContext):
     new_status = not bool(user.get("is_banned"))
     await db.set_ban_status(target, new_status)
     invalidate_user_cache(target)
-    label = f'BANNED {EMOJI_BAN}' if new_status else f'UNBANNED {EMOJI_TICK}'
+    label = f"BANNED {EMOJI_BAN}" if new_status else f"UNBANNED {EMOJI_TICK}"
     await message.answer(f"User <code>{target}</code> is now <b>{label}</b>.", parse_mode="HTML")
     await state.clear()
 
@@ -1148,7 +1497,9 @@ async def process_ban_id(message: Message, state: FSMContext):
 async def admin_revoke_access_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
-    await message.answer("Send the <b>User ID</b> to revoke access (or send cancel):", parse_mode="HTML")
+    await message.answer(
+        "Send the <b>User ID</b> to revoke access (or send cancel):", parse_mode="HTML"
+    )
     await state.set_state(BotStates.waiting_for_unapprove_id)
 
 @router.message(BotStates.waiting_for_unapprove_id)
@@ -1167,11 +1518,18 @@ async def process_unapprove_id(message: Message, state: FSMContext):
 
     await db.set_approval_status(target, False)
     invalidate_user_cache(target)
-    await message.answer(f'{EMOJI_LOCK} Access revoked for user <code>{target}</code>.', parse_mode="HTML")
+    await message.answer(
+        f"{EMOJI_LOCK} Access revoked for user <code>{target}</code>.", parse_mode="HTML"
+    )
     bot = get_bot_instance()
     if bot:
         try:
-            await bot.send_message(target, f'{EMOJI_WARN} Your bot access has been revoked by the Admin.', reply_markup=ReplyKeyboardRemove(), parse_mode="HTML")
+            await bot.send_message(
+                target,
+                f"{EMOJI_WARN} Your bot access has been revoked by the Admin.",
+                reply_markup=ReplyKeyboardRemove(),
+                parse_mode="HTML",
+            )
         except Exception:
             pass
     await state.clear()
@@ -1180,7 +1538,9 @@ async def process_unapprove_id(message: Message, state: FSMContext):
 async def admin_extend_user_req(message: Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID:
         return
-    await message.answer("Send the <b>User ID</b> to extend subscription (or send cancel):", parse_mode="HTML")
+    await message.answer(
+        "Send the <b>User ID</b> to extend subscription (or send cancel):", parse_mode="HTML"
+    )
     await state.set_state(BotStates.waiting_for_extend_id)
 
 @router.message(BotStates.waiting_for_extend_id)
@@ -1202,7 +1562,10 @@ async def process_extend_user_id(message: Message, state: FSMContext):
         return await message.answer("User not found. Try another ID:")
 
     await state.update_data(extend_target_id=target)
-    await message.answer(f"User <code>{target}</code> selected.\nNow send the number of <b>days</b> to add (e.g. 1, 3, 7, 30):", parse_mode="HTML")
+    await message.answer(
+        f"User <code>{target}</code> selected.\nNow send the number of <b>days</b> to add (e.g. 1, 3, 7, 30):",
+        parse_mode="HTML",
+    )
     await state.set_state(BotStates.waiting_for_extend_days)
 
 @router.message(BotStates.waiting_for_extend_days)
@@ -1229,14 +1592,17 @@ async def process_extend_days(message: Message, state: FSMContext):
         new_exp = await db.extend_user_subscription(target, days)
         invalidate_user_cache(target)
         if new_exp:
-            await message.answer(f'{EMOJI_TICK} Subscription extended by {days} days for <code>{target}</code>!\nNew Expiry: <code>{new_exp}</code>', parse_mode="HTML")
+            await message.answer(
+                f"{EMOJI_TICK} Subscription extended by {days} days for <code>{target}</code>!\nNew Expiry: <code>{new_exp}</code>",
+                parse_mode="HTML",
+            )
             bot = get_bot_instance()
             if bot:
                 try:
                     await bot.send_message(
                         target,
-                        f'{EMOJI_TICK} <b>Subscription Extended!</b>\n\nYour access has been extended by {days} days.\nValid until: <code>{new_exp}</code>',
-                        parse_mode="HTML"
+                        f"{EMOJI_TICK} <b>Subscription Extended!</b>\n\nYour access has been extended by {days} days.\nValid until: <code>{new_exp}</code>",
+                        parse_mode="HTML",
                     )
                 except Exception:
                     pass
@@ -1263,12 +1629,16 @@ async def process_broadcast(message: Message, state: FSMContext):
         sent = 0
         for uid in users:
             try:
-                await message.bot.send_message(uid, f'{EMOJI_PLANE} <b>Announcement:</b>\n\n{message.text}', parse_mode="HTML")
+                await message.bot.send_message(
+                    uid,
+                    f"{EMOJI_PLANE} <b>Announcement:</b>\n\n{message.text}",
+                    parse_mode="HTML",
+                )
                 sent += 1
                 await asyncio.sleep(0.05)
             except Exception:
                 pass
-        await message.answer(f'{EMOJI_TICK} Broadcast sent to {sent} users.', parse_mode="HTML")
+        await message.answer(f"{EMOJI_TICK} Broadcast sent to {sent} users.", parse_mode="HTML")
         await state.clear()
 
 @router.callback_query(F.data == "noop")
